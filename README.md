@@ -153,6 +153,7 @@ The bot taps into Naukri's personalised **Notification Centre** in addition to t
 7. Tags all notification jobs with `source = "naukri_notification"` in the database
 
 **Apply behaviour for notification jobs:**
+
 - **No experience gate** — Naukri already matched these to your profile, so the bot applies regardless of the listed experience range
 - **No per-cycle cap** — applies to every notification job found (vs. top 5 cap for search-sourced jobs)
 - Debug screenshots saved to `data/cache/notif_homepage.png`, `notif_panel_open.png`, `notif_panel_scrolled.png`, `notif_links_found.png` for diagnosing selector failures
@@ -171,25 +172,25 @@ The bot taps into Naukri's personalised **Notification Centre** in addition to t
 
 ## 🔍 Job Discovery Sources
 
-| Source | Method | Experience Gate | Apply Cap |
-|---|---|---|---|
-| **Keyword Search** | Role × Location matrix via Naukri search URL | Skip jobs with `exp_min ≥ 2 yrs` | Top 5 per cycle |
-| **Notification Centre** | Bell icon → panel → job URL extraction | **None** (Naukri pre-matched) | **All found** |
+| Source                        | Method                                        | Experience Gate                     | Apply Cap           |
+| ----------------------------- | --------------------------------------------- | ----------------------------------- | ------------------- |
+| **Keyword Search**      | Role × Location matrix via Naukri search URL | Skip jobs with `exp_min ≥ 2 yrs` | Top 5 per cycle     |
+| **Notification Centre** | Bell icon → panel → job URL extraction      | **None** (Naukri pre-matched) | **All found** |
 
 ---
 
 ## 🛠️ Stack & Dependencies
 
-| Layer | Technology |
-|---|---|
-| **Web Automation** | Playwright, `playwright-stealth`, Real Chrome |
-| **Embeddings & AI** | `sentence-transformers/all-MiniLM-L6-v2`, FAISS |
-| **Resume Parsing** | PyMuPDF, spaCy |
-| **API & Server** | FastAPI, Uvicorn |
-| **Database** | SQLite, SQLAlchemy ORM |
-| **Scheduler** | APScheduler |
-| **Alerts & Bot** | `python-telegram-bot` |
-| **Containerization** | Docker, Docker Compose |
+| Layer                      | Technology                                        |
+| -------------------------- | ------------------------------------------------- |
+| **Web Automation**   | Playwright, `playwright-stealth`, Real Chrome   |
+| **Embeddings & AI**  | `sentence-transformers/all-MiniLM-L6-v2`, FAISS |
+| **Resume Parsing**   | PyMuPDF, spaCy                                    |
+| **API & Server**     | FastAPI, Uvicorn                                  |
+| **Database**         | SQLite, SQLAlchemy ORM                            |
+| **Scheduler**        | APScheduler                                       |
+| **Alerts & Bot**     | `python-telegram-bot`                           |
+| **Containerization** | Docker, Docker Compose                            |
 
 ---
 
@@ -265,11 +266,12 @@ Naukribot/
 - **Web Dashboard:** `http://localhost:8000`
 
 ### Telegram Commands
-| Command | Description |
-|---|---|
-| `/jobs` | Latest matched jobs |
-| `/topjobs` | Top 20 ranked jobs |
-| `/newjobs` | Jobs scraped in last 1 hour |
-| `/stats` | Application statistics & metrics |
-| `/companies` | Top hiring companies list |
-| `/skillgaps` | Identified skill gap analytics |
+
+| Command        | Description                      |
+| -------------- | -------------------------------- |
+| `/jobs`      | Latest matched jobs              |
+| `/topjobs`   | Top 20 ranked jobs               |
+| `/newjobs`   | Jobs scraped in last 1 hour      |
+| `/stats`     | Application statistics & metrics |
+| `/companies` | Top hiring companies list        |
+| `/skillgaps` | Identified skill gap analytics   |

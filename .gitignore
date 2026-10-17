@@ -101,3 +101,30 @@ mnt/
 .Spotlight-V100
 .Trashes
 ehthumbs.db
+
+# ─── Company Apply — personal data (NEVER commit these) ───────────────────────
+
+# Your saved profile (name, email, phone, CTC, all personal details)
+company_apply/profile.json
+
+# Apply results & logs (contains URLs you applied to + outcomes)
+company_apply/results/
+company_apply/*.log
+
+# Any document files placed inside the service folder
+company_apply/*.pdf
+company_apply/*.docx
+company_apply/*.doc
+company_apply/*.txt
+company_apply/*.jpg
+company_apply/*.jpeg
+company_apply/*.png
+
+# Wizard temporary files
+company_apply/.wizard_tmp
+
+# ─── Resume / documents anywhere in the repo ──────────────────────────────────
+# (covers data/ folder already above, and any stray copies)
+*.pdf
+*.docx
+!company_apply/requirements.txt   # keep this — it's not personal data
