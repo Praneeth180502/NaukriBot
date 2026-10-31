@@ -520,7 +520,25 @@ class NaukriScraper:
         return jobs
 
     async def get_job_detail(self, job_url: str) -> Optional[str]:
-        """Fetch full job description from detail page."""
+        """
+        Fetch full job description from a detail page.
+
+        Fast path:  Lightpanda CLI — stateless subprocess, no browser launch
+                    overhead, executes full JavaScript (V8), ~4-9× faster than
+                    Playwright + Chromium. Safe because this page needs no login.
+        Fallback:   Playwright + Chromium (original behaviour), used when
+                    Lightpanda is not installed or returns insufficient content.
+        """
+        from app.scrapers.lightpanda_fetcher import LightpandaFetcher
+
+        # ── Fast path: Lightpanda (no cookies / session required) ─────────────
+        if LightpandaFetcher.is_available():
+            markdown = await LightpandaFetcher.fetch_markdown(job_url)
+            if markdown and len(markdown) > 200:
+                logger.debug(f"[Lightpanda] get_job_detail fast path OK: {job_url}")
+                return markdown
+
+        # ── Fallback: Playwright (original behaviour, unchanged) ───────────────
         page = await self._new_page()
         try:
             await page.goto(job_url, wait_until="domcontentloaded", timeout=20_000)

@@ -22,6 +22,13 @@ scikit-learn>=1.5.2
 numpy>=2.1.0
 pandas>=2.2.3
 
+# LLM providers (fallback chain)
+google-generativeai>=0.8.0   # Gemini 2.0 Flash — primary
+# groq and openrouter use httpx (already listed) — no extra package needed
+
+# Observability
+langfuse>=2.0.0
+
 # Resume parsing
 pymupdf>=1.24.6
 spacy>=3.8.0

@@ -27,7 +27,9 @@ config/config.yaml        # contains Naukri email/password & Telegram token
 
 # ─── Session & auth cache ─────────────────────────────────────────────────────
 data/cache/naukri_session.json
-data/cache/login_*.png
+data/cache/*.png
+data/cache/*.jpg
+data/cache/*.jpeg
 data/cache/find_direct_jobs.py
 
 # ─── Database ─────────────────────────────────────────────────────────────────
@@ -128,3 +130,9 @@ company_apply/.wizard_tmp
 *.pdf
 *.docx
 !company_apply/requirements.txt   # keep this — it's not personal data
+
+# ─── user_data/ — ALL personal files (NEVER commit contents) ─────────────────
+# New users: copy .env.example → user_data/.env  and  config.example.yaml → user_data/config.yaml
+user_data/*
+!user_data/.gitkeep     # keep the folder structure tracked
+!user_data/README.md    # keep setup instructions tracked

@@ -5,6 +5,11 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # Set to "true" to bake the Lightpanda binary into the image.
+        # Enables fast stateless page fetches (~9× faster than Chromium).
+        # Playwright is always kept as a fallback — this is purely additive.
+        INSTALL_LIGHTPANDA: ${INSTALL_LIGHTPANDA:-true}
     container_name: ai_job_hunter
     restart: unless-stopped
     ports:
@@ -23,6 +28,9 @@ services:
       - NAUKRI_PASSWORD=${NAUKRI_PASSWORD:-}
       # Playwright browsers path
       - PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+      # Lightpanda binary path override (leave empty to use PATH auto-detection)
+      # Set to the absolute path of lightpanda if installed in a custom location.
+      - LIGHTPANDA_BIN=${LIGHTPANDA_BIN:-}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s

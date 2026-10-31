@@ -95,6 +95,14 @@ class JobScheduler:
         except Exception as e:
             logger.error(f"[Scheduler] Snapshot error: {e}")
 
+        # Reset LLM router so exhausted providers are retried fresh each day
+        try:
+            from app.services.llm_router import llm_router
+            llm_router.reset_exhausted()
+            logger.info("[Scheduler] LLM router reset — all providers active again")
+        except Exception as e:
+            logger.error(f"[Scheduler] LLM router reset error: {e}")
+
     async def _refresh_profile(self):
         logger.info("[Scheduler] Refreshing user profile")
         try:

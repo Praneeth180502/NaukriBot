@@ -1,6 +1,20 @@
 # AI Job Hunter Agent (Naukribot)
 
-Production-grade autonomous job discovery, matching, auto-application, and tracking system for Naukri.com.
+Production-grade autonomous job discovery, matching, auto-application, and tracking system for Naukri.com — powered by a multi-provider LLM chain with guardrails and Langfuse observability.
+
+---
+
+## 🆕 What's New
+
+| Feature                                  | Description                                                                          |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ |
+| ⚡ **Lightpanda fast-fetch**       | Job detail pages fetched 4–9× faster with zero Chromium overhead (Linux / Docker)   |
+| 🤖 **LLM-powered chatbot answers** | Gemini / Groq now answer Naukri screening questions instead of static rules          |
+| 🔄 **Multi-provider LLM fallback** | Gemini 2.0 Flash → Groq Llama 3.1 8B → Rule-based (all free)                       |
+| 🛡️ **LLM Guardrails**            | Prompt injection protection, hallucination detection, sensitive data leak prevention |
+| 🪢 **Langfuse observability**      | Trace every LLM call, cycle, and scoring step                                        |
+| 🔐 **Centralised secrets**         | All credentials live in `user_data/` — nothing hardcoded                          |
+| 📁 **`user_data/` folder**       | Single personal data folder, fully gitignored                                        |
 
 ---
 
@@ -22,6 +36,15 @@ flowchart TB
         Agent["JobHunterAgent\n(Cycle Orchestrator)"]
     end
 
+    subgraph LLMLayer["LLM & Observability Layer"]
+        LLMRouter["LLM Router\n(Gemini → Groq → Rule-based)"]
+        Guardrails["LLM Guardrails\n(Injection / Hallucination / Leak)"]
+        Langfuse["Langfuse\n(Trace / Eval / Monitor)"]
+        Gemini["Google Gemini 2.0 Flash\n(Primary — 1,500 req/day free)"]
+        Groq["Groq Llama 3.1 8B\n(Fallback — 14,400 req/day free)"]
+        RuleBased["Rule-based Logic\n(Last resort — always available)"]
+    end
+
     subgraph IntelligenceServices["AI & Matching Engine (app/services)"]
         ResumeParser["Resume Parser\n(PyMuPDF / SpaCy)"]
         EmbeddingEngine["Embedding & Vector Search\n(SentenceTransformers / FAISS)"]
@@ -31,9 +54,10 @@ flowchart TB
 
     subgraph ScraperLayer["Scraper & Automation Layer (app/scrapers)"]
         NaukriScraper["Naukri Scraper\n(Playwright + Real Chrome)"]
-        Stealth["Stealth & Fingerprint Spoofing\n(playwright-stealth + JS injection)"]
-        SessionCache["Session Manager\n(data/cache/naukri_session.json)"]
-        ChatbotHandler["Chatbot / Form Handler\n(Screening Question Solver)"]
+        Stealth["Stealth & Fingerprint Spoofing"]
+        SessionCache["Session Cache\n(naukri_session.json)"]
+        ChatbotHandler["Chatbot Handler\n(LLM-powered + guardrailed)"]
+        LightpandaFetcher["Lightpanda Fetcher\n(Fast read-only fetch CLI)"]
 
         subgraph JobSources["Job Discovery Sources"]
             KeywordSearch["Keyword Search\n(Role × Location Matrix)"]
@@ -43,38 +67,74 @@ flowchart TB
 
     subgraph DataLayer["Persistence Layer (app/db)"]
         Database[("SQLite Database\n(SQLAlchemy ORM)")]
-        FAISSIndex[("FAISS Vector Index\n(data/faiss_index)")]
-        DebugScreenshots["Debug Screenshots\n(data/cache/notif_*.png)"]
+        FAISSIndex[("FAISS Vector Index")]
     end
 
     CLI --> EntryPoint
-    Scheduler -->|Triggers every N min| Agent
+    Scheduler -->|Every N min| Agent
+    Scheduler -->|Midnight| LLMRouter
 
-    Agent -->|1a. Keyword Search| KeywordSearch
-    Agent -->|1b. Notification Centre| NotifCentre
-    KeywordSearch --> NaukriScraper
-    NotifCentre --> NaukriScraper
-    NaukriScraper --> Stealth
-    NaukriScraper --> SessionCache
-    NaukriScraper --> DebugScreenshots
-    NaukriScraper -->|Merged Raw Jobs| Agent
+    Agent -->|LLM tasks| LLMRouter
+    LLMRouter --> Guardrails
+    Guardrails --> Gemini
+    Guardrails -->|429 / quota| Groq
+    Guardrails -->|Both exhausted| RuleBased
+    LLMRouter -.->|Trace calls| Langfuse
 
-    Agent -->|2. Parse Resume & Skills| ResumeParser
-    Agent -->|3. Generate Embeddings| EmbeddingEngine
-    Agent -->|4. Score & Rank Jobs| RankingEngine
+    Agent --> KeywordSearch & NotifCentre
+    KeywordSearch & NotifCentre --> NaukriScraper
+    NaukriScraper --> Stealth & SessionCache
+    NaukriScraper -->|job detail pages| LightpandaFetcher
+    LightpandaFetcher -->|falls back to Playwright| NaukriScraper
+    NaukriScraper -->|Raw jobs| Agent
 
-    Agent -->|5. Save Jobs & Applications| Database
+    Agent --> ResumeParser & EmbeddingEngine & RankingEngine
+    Agent --> Database
     EmbeddingEngine <--> FAISSIndex
 
-    Agent -->|6a. Auto-Apply: Search High-Match Jobs| NaukriScraper
-    Agent -->|6b. Auto-Apply: ALL Notification Jobs| NaukriScraper
-    NaukriScraper -->|Answer Recruiter Questions| ChatbotHandler
+    NaukriScraper -->|Answer screening Q's| ChatbotHandler
+    ChatbotHandler --> LLMRouter
 
-    Agent -->|7. Send Real-time Alerts| Telegram
-    Dashboard -->|Read Analytics & Status| Database
-    Telegram -->|Feedback: Apply / Skip| LearningEngine
-    LearningEngine -->|Boost Scores| RankingEngine
+    Agent --> Telegram
+    Dashboard --> Database
+    Telegram --> LearningEngine --> RankingEngine
 ```
+
+---
+
+## 🔄 LLM Fallback Chain
+
+```mermaid
+flowchart LR
+    Task["LLM Task\n(chatbot answer)"]
+    Task --> Guard1["🛡️ Input Guardrail\nSanitise + Injection check"]
+    Guard1 -->|Safe| G["🥇 Gemini 2.0 Flash\n1,500 req/day FREE"]
+    Guard1 -->|Injection detected| RB
+    G -->|✅ Answer| Guard2["🛡️ Output Guardrail\nLength · Hallucination · Leak"]
+    Guard2 -->|✅ Valid| Done["Type/click answer"]
+    Guard2 -->|❌ Rejected| RB
+    G -->|❌ 429| Gr["🥈 Groq Llama 3.1 8B\n14,400 req/day FREE"]
+    Gr -->|✅ Answer| Guard2
+    Gr -->|❌ 429| RB["📋 Rule-based\nOriginal keyword logic\n(always works)"]
+    RB --> Done
+    Done -.->|provider + tokens| Langfuse["🪢 Langfuse"]
+    Scheduler["⏰ Midnight reset"] -->|Providers refresh| G
+```
+
+---
+
+## 🛡️ LLM Guardrails
+
+Every LLM call passes through `app/services/llm_guardrails.py`:
+
+| Guardrail                         | What it blocks                                                                                |
+| --------------------------------- | --------------------------------------------------------------------------------------------- |
+| **Prompt injection**        | `"ignore previous instructions"`, `"act as"`, `"reveal system prompt"` and 20+ variants |
+| **Hallucinated experience** | LLM inventing experience years outside your real range                                        |
+| **Hallucinated CTC**        | LLM inventing salary numbers outside your real CTC range                                      |
+| **Sensitive data leak**     | API keys, passwords, tokens appearing in answers                                              |
+| **Garbage output**          | Answers > 200 chars, empty responses, markdown/HTML in form fields                            |
+| **Invalid option index**    | Index out of bounds → falls back to rule-based                                               |
 
 ---
 
@@ -82,141 +142,171 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    subgraph P1["Phase 1: System Bootstrap & Setup"]
-        A1["1. Launch Application (main.py)"] --> A2["2. Initialize SQLite Database Tables"]
-        A2 --> A3["3. Parse Resume Text & Extract Skills (PyMuPDF / SpaCy)"]
-        A3 --> A4["4. Load FAISS Vector Model & Encode Candidate Profile"]
-        A4 --> A5["5. Start APScheduler, Telegram Bot & FastAPI Server"]
+    subgraph P1["Phase 1: Bootstrap"]
+        A1["Launch main.py"] --> A2["Init SQLite DB"]
+        A2 --> A3["Load user_data/.env + user_data/config.yaml"]
+        A3 --> A4["Parse Resume (PyMuPDF / SpaCy)"]
+        A4 --> A5["Load FAISS + Encode Resume"]
+        A5 --> A6["Start Scheduler, Telegram Bot, FastAPI"]
     end
 
-    subgraph P2["Phase 2: Job Discovery (Dual-Source)"]
-        A5 --> B1["6. Trigger Discovery Cycle (APScheduler / Manual)"]
-        B1 --> B2["7. Launch Chrome Browser via Playwright"]
-        B2 --> B3["8. Inject Anti-Bot Stealth Scripts & Spoof Fingerprints"]
-        B3 --> B4["9. Load Cached Session Cookies (data/cache/naukri_session.json)"]
-
-        B4 --> B5A["10a. Keyword Search\nRole × Location Matrix"]
-        B4 --> B5B["10b. Notification Centre\nClick Bell → Scroll Panel → Extract Job URLs"]
-
-        B5A --> B6["11. Extract Raw Job Cards & Build RawJob Objects"]
-        B5B --> B6B["11b. Visit Each Notification Job URL\nExtract Full Job Detail (title, skills, exp, desc)"]
-        B6B -->|source='naukri_notification'| MERGE
-        B6 -->|source='naukri'| MERGE["12. Merge All Raw Jobs"]
+    subgraph P2["Phase 2: Job Discovery"]
+        A6 --> B1["Trigger Discovery Cycle"]
+        B1 --> B2["Launch Chrome (Playwright)"]
+        B2 --> B3["Stealth + Session Cookie Load"]
+        B3 --> B4A["Keyword Search\nRole × Location"] & B4B["Notification Centre\nBell → Panel → URLs"]
+        B4A & B4B --> MERGE["Merge All Raw Jobs"]
     end
 
-    subgraph P3["Phase 3: Filtering & Database Persistence"]
-        MERGE --> C1["13. Deduplicate by External Job ID"]
-        C1 --> C2["14. Apply Experience Filter\n(Search: skip exp ≥ 2 yrs)\n(Notification: no exp gate — Naukri already matched)"]
-        C2 --> C3["15. Save Valid New Jobs to SQLite Database\nTagged by source field"]
+    subgraph P3["Phase 3: Filter & Persist"]
+        MERGE --> C1["Deduplicate by Job ID"]
+        C1 --> C2["Experience Filter\n(Search: skip exp≥2yr | Notif: no gate)"]
+        C2 --> C3["Save to SQLite"]
     end
 
-    subgraph P4["Phase 4: AI Matching & Ranking Engine"]
-        C3 --> D1["16. Generate FAISS Vector Embedding for Job Text"]
-        D1 --> D2["17. Cosine Similarity — Job vs. Resume Embedding"]
-        D2 --> D3["18. Calculate Skill Fit, Location Match & Experience Score"]
-        D3 --> D4["19. Apply Historical Feedback Boost (Learning Engine)"]
-        D4 --> D5["20. Compute Final Match Score (0–100%) & Save to DB"]
+    subgraph P4["Phase 4: AI Scoring"]
+        C3 --> D1["FAISS Embed Job Text"]
+        D1 --> D2["Cosine Similarity vs Resume"]
+        D2 --> D3["Skill + Location + Experience Score"]
+        D3 --> D4["Learning Engine Boost"]
+        D4 --> D5["Final Score (0–100%)"]
     end
 
-    subgraph P5["Phase 5: Auto-Apply (Dual Strategy)"]
-        D5 --> E1A["21a. Search Jobs:\nFilter exp ≤ 1 yr AND score ≥ threshold OR skill match ≥ 50%\nApply to top 5 per cycle"]
-        D5 --> E1B["21b. Notification Jobs:\nApply to ALL — no score/experience gate"]
-        E1A --> E2["22. Navigate to Job Apply Page via Playwright"]
-        E1B --> E2
-        E2 --> E3["23. Locate & Verify Direct Apply Button\n(15 layered fallback selectors)"]
-        E3 --> E4["24. Click Apply & Solve Screening Form\n(ChatbotHandler — auto-answers recruiter questions)"]
-        E4 --> E5["25. Update Application Status in SQLite DB\n(notes: 'Auto-applied' or 'Notification recommendation')"]
-        E5 --> E6["26. Dispatch Telegram Alert\n(✅ Search apply  |  🔔 Notification apply)"]
+    subgraph P5["Phase 5: Auto-Apply"]
+        D5 --> E1A["Search: top 5\n(score≥threshold OR skill≥50%)"] & E1B["Notification: ALL jobs"]
+        E1A & E1B --> E2["Navigate to Apply Page"]
+        E2 --> E3["Click Direct Apply Button"]
+        E3 --> E4["ChatbotHandler\n→ Guardrail → LLM → Answer\n→ Guardrail → Type/Click"]
+        E4 --> E5["Save Application to DB"]
+        E5 --> E6["Telegram Alert"]
     end
 
-    subgraph P6["Phase 6: Learning & Maintenance"]
-        E6 --> F1["27. Update Skill Gap Table (skills required but not in profile)"]
-        F1 --> F2["28. Persist FAISS Index to Disk"]
-        F2 --> F3["29. Telegram Feedback → Learning Engine\n(apply / skip signals re-weight future scores)"]
+    subgraph P6["Phase 6: Learn & Reset"]
+        E6 --> F1["Update Skill Gaps"]
+        F1 --> F2["Save FAISS Index"]
+        F2 --> F3["Telegram Feedback → Score Boost"]
+        F3 --> F4["Midnight: Reset LLM Router\nGemini becomes primary again"]
     end
 ```
 
 ---
 
-## 🔔 Notification Centre Job Discovery
+## 🔔 Notification Centre Discovery
 
-The bot taps into Naukri's personalised **Notification Centre** in addition to the standard keyword search. This captures jobs that Naukri's own AI recommends for your profile but may not appear in public search results.
+Taps into Naukri's personalised **Notification Centre** (jobs Naukri's AI recommends for your profile):
 
-**How it works:**
+1. Clicks the **notification bell icon** (15 CSS fallback selectors)
+2. Scrolls panel → extracts all job URLs
+3. Falls back to `naukri.com/notifications` if panel fails
+4. Tags jobs as `source = "naukri_notification"` in DB
 
-1. After login, navigates to the Naukri homepage
-2. Clicks the **notification bell icon** (15 layered CSS fallback selectors)
-3. Scrolls the notification panel to load all lazy-rendered cards
-4. Extracts every job URL linked from notification cards (recommended, job-alert, and "new jobs matching" cards)
-5. Falls back to `https://www.naukri.com/notifications` if the panel is not detected
-6. Visits each job URL individually and extracts a full `RawJob` (title, company, location, skills, description, experience, etc.)
-7. Tags all notification jobs with `source = "naukri_notification"` in the database
+**Notification jobs apply rules:**
 
-**Apply behaviour for notification jobs:**
-
-- **No experience gate** — Naukri already matched these to your profile, so the bot applies regardless of the listed experience range
-- **No per-cycle cap** — applies to every notification job found (vs. top 5 cap for search-sourced jobs)
-- Debug screenshots saved to `data/cache/notif_homepage.png`, `notif_panel_open.png`, `notif_panel_scrolled.png`, `notif_links_found.png` for diagnosing selector failures
+- **No experience gate** — Naukri already matched them
+- **No per-cycle cap** — applies to all found (vs top 5 for search jobs)
 
 ---
 
-## 🕵️ Scraping, Stealth & Session Security
+## 🛠️ Stack
 
-- **Playwright + Real Chrome:** Uses Playwright to launch a real Google Chrome channel (`channel="chrome"`) instead of standard headless Chromium.
-- **`playwright-stealth` & Custom JS Injection:** Overrides `navigator.webdriver` to `undefined`, masks `window.chrome`, spoofs OS platform (`Win32`), `languages`, and `plugins`.
-- **Session Cache:** Caches authenticated login cookies in `data/cache/naukri_session.json`. Re-uses session across runs to prevent frequent logins.
-- **Automated Screening Handler (`ChatbotHandler`):** Intercepts and auto-answers recruiter questionnaire popups during application submission based on candidate profile skills.
-- **Debug Screenshots:** Every major automation step (login, notification panel, apply flow) saves screenshots to `data/cache/` for diagnosing failures without re-running.
-
----
-
-## 🔍 Job Discovery Sources
-
-| Source                        | Method                                        | Experience Gate                     | Apply Cap           |
-| ----------------------------- | --------------------------------------------- | ----------------------------------- | ------------------- |
-| **Keyword Search**      | Role × Location matrix via Naukri search URL | Skip jobs with `exp_min ≥ 2 yrs` | Top 5 per cycle     |
-| **Notification Centre** | Bell icon → panel → job URL extraction      | **None** (Naukri pre-matched) | **All found** |
-
----
-
-## 🛠️ Stack & Dependencies
-
-| Layer                      | Technology                                        |
-| -------------------------- | ------------------------------------------------- |
-| **Web Automation**   | Playwright, `playwright-stealth`, Real Chrome   |
-| **Embeddings & AI**  | `sentence-transformers/all-MiniLM-L6-v2`, FAISS |
-| **Resume Parsing**   | PyMuPDF, spaCy                                    |
-| **API & Server**     | FastAPI, Uvicorn                                  |
-| **Database**         | SQLite, SQLAlchemy ORM                            |
-| **Scheduler**        | APScheduler                                       |
-| **Alerts & Bot**     | `python-telegram-bot`                           |
-| **Containerization** | Docker, Docker Compose                            |
+| Layer                      | Technology                                                    |
+| -------------------------- | ------------------------------------------------------------- |
+| **Web Automation**   | Playwright, `playwright-stealth`, Real Chrome               |
+| **Fast Page Fetch**  | Lightpanda CLI (`lightpanda_fetcher.py`) — 9× faster, 16× less RAM |
+| **LLM — Primary**   | Google Gemini 2.0 Flash (`google-generativeai`)             |
+| **LLM — Fallback**  | Groq Llama 3.1 8B (`httpx`)                                 |
+| **LLM Guardrails**   | Custom `llm_guardrails.py` (injection, hallucination, leak) |
+| **Observability**    | Langfuse (tracing, evaluation, cost monitoring)               |
+| **Embeddings**       | `sentence-transformers/all-MiniLM-L6-v2` + FAISS            |
+| **Resume Parsing**   | PyMuPDF, spaCy                                                |
+| **API & Server**     | FastAPI, Uvicorn                                              |
+| **Database**         | SQLite, SQLAlchemy ORM                                        |
+| **Scheduler**        | APScheduler                                                   |
+| **Alerts & Bot**     | `python-telegram-bot`                                       |
+| **Containerisation** | Docker, Docker Compose                                        |
 
 ---
 
 ## 🚀 Quick Start
 
-1. **Configure Environment:**
-   ```bash
-   cp config.example.yaml config/config.yaml
-   # Fill in naukri.email, naukri.password, telegram.bot_token, telegram.chat_id
-   ```
-2. **Run Locally:**
-   ```bash
-   python main.py
-   ```
-3. **Run a single cycle (for testing):**
-   ```bash
-   python main.py --once
-   ```
-4. **Bootstrap profile only (no scraping):**
-   ```bash
-   python main.py --bootstrap-only
-   ```
-5. **Run via Docker:**
-   ```bash
-   docker compose up --build
-   ```
+### 1. Clone & install
+
+```bash
+git clone <repo>
+cd Naukribot
+pip install -r requirements.txt
+```
+
+### 2. Set up your personal data
+
+```bash
+# All your details go in user_data/ — fully gitignored
+cp .env.example         user_data/.env
+cp config.example.yaml  user_data/config.yaml
+# Copy your resume PDF into user_data/
+```
+
+### 3. Fill in `user_data/.env`
+
+```
+TELEGRAM_BOT_TOKEN=...
+TELEGRAM_CHAT_ID=...
+NAUKRI_EMAIL=...
+NAUKRI_PASSWORD=...
+GEMINI_API_KEY=...      # aistudio.google.com — free
+GROQ_API_KEY=...        # console.groq.com — free
+LANGFUSE_PUBLIC_KEY=... # cloud.langfuse.com — optional
+LANGFUSE_SECRET_KEY=...
+```
+
+### 4. Edit `user_data/config.yaml`
+
+```yaml
+naukri:
+  resume_path: "user_data/your_resume.pdf"
+  chatbot_answers:
+    total_experience_years: 1.5
+    current_ctc_lpa: "4"
+    expected_ctc_lpa: "8"
+    current_location: "Hyderabad"
+```
+
+### 5. Run
+
+```bash
+python main.py                  # full run (Windows — Lightpanda fallback active)
+python main.py --once           # single cycle (test)
+python main.py --bootstrap-only # parse resume only
+
+# Docker (recommended — Lightpanda fast-fetch enabled automatically)
+docker-compose build --no-cache   # builds image + downloads Lightpanda binary
+docker-compose up -d              # starts in background
+docker-compose logs -f            # follow logs
+```
+
+> **Docker vs Windows native:**
+> Lightpanda only ships a Linux binary. Running via Docker or WSL2 enables
+> the fast-fetch path (~1–2 s per job detail vs ~6 s with Playwright).
+> On Windows native, the bot automatically falls back to Playwright — no
+> configuration needed, nothing breaks.
+
+---
+
+## 🔐 Environment Variables
+
+All secrets live in `user_data/.env` (gitignored). Never hardcode them.
+
+| Variable                | Description                 | Where to get                                      |
+| ----------------------- | --------------------------- | ------------------------------------------------- |
+| `TELEGRAM_BOT_TOKEN`  | Telegram bot token          | [@BotFather](https://t.me/botfather)               |
+| `TELEGRAM_CHAT_ID`    | Your Telegram user/chat ID  | [@userinfobot](https://t.me/userinfobot)           |
+| `NAUKRI_EMAIL`        | Naukri.com login email      | Your account                                      |
+| `NAUKRI_PASSWORD`     | Naukri.com password         | Your account                                      |
+| `GEMINI_API_KEY`      | Google Gemini API key       | [aistudio.google.com](https://aistudio.google.com) |
+| `GROQ_API_KEY`        | Groq API key (fallback LLM) | [console.groq.com](https://console.groq.com)       |
+| `LANGFUSE_PUBLIC_KEY` | Langfuse observability      | [cloud.langfuse.com](https://cloud.langfuse.com)   |
+| `LANGFUSE_SECRET_KEY` | Langfuse secret             | [cloud.langfuse.com](https://cloud.langfuse.com)   |
+| `LANGFUSE_HOST`       | Langfuse host               | `https://cloud.langfuse.com`                    |
 
 ---
 
@@ -224,54 +314,60 @@ The bot taps into Naukri's personalised **Notification Centre** in addition to t
 
 ```
 Naukribot/
-├── main.py                        # Application entry point (CLI + async runner)
-├── config.example.yaml            # Configuration template
+├── main.py                          # Entry point (CLI + async runner)
+├── .env.example                     # Template — copy to user_data/.env
+├── config.example.yaml              # Template — copy to user_data/config.yaml
+│
+├── user_data/                       # ⚠️ ALL personal files (gitignored)
+│   ├── .env                         # Your credentials & API keys
+│   ├── config.yaml                  # Your personal config
+│   ├── your_resume.pdf              # Your resume
+│   └── README.md                    # Setup instructions
+│
 ├── app/
 │   ├── agents/
-│   │   └── job_hunter_agent.py    # Main cycle orchestrator
+│   │   └── job_hunter_agent.py      # Main cycle orchestrator
 │   ├── scrapers/
-│   │   └── naukri_scraper.py      # Playwright automation:
-│   │                              #   login, keyword search,
-│   │                              #   notification centre, auto-apply,
-│   │                              #   chatbot handler integration
+│   │   ├── naukri_scraper.py        # Playwright: login, search, apply
+│   │   └── lightpanda_fetcher.py    # ✨ Fast stateless fetch (Lightpanda CLI wrapper)
 │   ├── services/
-│   │   ├── chatbot_handler.py     # Screening question auto-answerer
-│   │   ├── embedding_engine.py    # SentenceTransformers + FAISS
-│   │   ├── ranking_engine.py      # Multi-factor job scoring
-│   │   ├── learning_engine.py     # Feedback-based score boosting
-│   │   ├── profile_engine.py      # Resume parse + profile build
-│   │   └── telegram_service.py   # Bot alerts & commands
+│   │   ├── llm_router.py            # ✨ Multi-provider LLM fallback chain
+│   │   ├── llm_guardrails.py        # ✨ Input/output guardrails
+│   │   ├── chatbot_handler.py       # ✨ LLM-powered screening Q&A
+│   │   ├── embedding_engine.py      # SentenceTransformers + FAISS
+│   │   ├── ranking_engine.py        # Multi-factor job scoring
+│   │   ├── learning_engine.py       # Feedback score boosting
+│   │   ├── profile_engine.py        # Resume parse + profile build
+│   │   └── telegram_service.py      # Bot alerts & commands
 │   ├── api/
-│   │   └── main.py               # FastAPI web dashboard
+│   │   └── main.py                  # FastAPI dashboard
 │   ├── core/
-│   │   ├── config.py             # Pydantic settings loader
-│   │   ├── logging.py            # Loguru logger setup
-│   │   ├── scheduler.py          # APScheduler wrapper
-│   │   └── network.py            # Network health checks
+│   │   ├── config.py                # Pydantic settings (loads user_data/)
+│   │   ├── logging.py               # Loguru logger
+│   │   ├── scheduler.py             # APScheduler + midnight LLM reset
+│   │   └── network.py               # Network health checks
 │   └── db/
-│       ├── models.py             # SQLAlchemy ORM models
-│       └── session.py            # DB session context manager
-├── data/
-│   ├── resume.pdf                # Your resume (PDF)
-│   ├── cache/                    # Session cookies + debug screenshots
-│   ├── faiss_index/              # Persisted FAISS vector index
-│   └── job_hunter.db             # SQLite database
-└── docs/                         # Additional documentation
+│       ├── models.py                # SQLAlchemy ORM models
+│       └── session.py               # DB session manager
+│
+├── data/                            # Runtime data (gitignored)
+│   ├── cache/                       # Session cookies + debug screenshots
+│   ├── faiss_index/                 # Persisted FAISS vectors
+│   └── job_hunter.db                # SQLite database
+└── docs/
 ```
 
 ---
 
-## 📊 Dashboard & Commands
+## 📊 Dashboard & Telegram Commands
 
 - **Web Dashboard:** `http://localhost:8000`
 
-### Telegram Commands
-
-| Command        | Description                      |
-| -------------- | -------------------------------- |
-| `/jobs`      | Latest matched jobs              |
-| `/topjobs`   | Top 20 ranked jobs               |
-| `/newjobs`   | Jobs scraped in last 1 hour      |
-| `/stats`     | Application statistics & metrics |
-| `/companies` | Top hiring companies list        |
-| `/skillgaps` | Identified skill gap analytics   |
+| Command        | Description                 |
+| -------------- | --------------------------- |
+| `/jobs`      | Latest matched jobs         |
+| `/topjobs`   | Top 20 ranked jobs          |
+| `/newjobs`   | Jobs found in last hour     |
+| `/stats`     | Application stats & metrics |
+| `/companies` | Top hiring companies        |
+| `/skillgaps` | Skill gap analysis          |

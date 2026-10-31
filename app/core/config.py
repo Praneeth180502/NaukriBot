@@ -1,5 +1,5 @@
 """
-Central configuration — loads config/config.yaml
+Central configuration — loads user_data/config.yaml + user_data/.env
 All components import `settings` from here.
 """
 from __future__ import annotations
@@ -112,6 +112,15 @@ class ReputableCompanies(BaseModel):
 # Root settings
 # ─────────────────────────────────────────────────────────────────────────────
 
+class LLMConfig(BaseModel):
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Root settings
+# ─────────────────────────────────────────────────────────────────────────────
+
 class Settings(BaseModel):
     app: AppConfig = AppConfig()
     naukri: NaukriConfig = NaukriConfig()
@@ -122,6 +131,7 @@ class Settings(BaseModel):
     database: DatabaseConfig = DatabaseConfig()
     api: ApiConfig = ApiConfig()
     reputable_companies: ReputableCompanies = ReputableCompanies()
+    llm: LLMConfig = LLMConfig()
 
 
 def _load_yaml(path: str) -> dict:
@@ -132,11 +142,33 @@ def _load_yaml(path: str) -> dict:
         return yaml.safe_load(f) or {}
 
 
+def _load_env(path: str):
+    """Load a .env file into os.environ if it exists."""
+    from dotenv import load_dotenv
+    p = Path(path)
+    if p.exists():
+        load_dotenv(dotenv_path=p, override=True)
+        return True
+    return False
+
+
 def load_settings(config_path: str = None) -> Settings:
+    # ── Load .env from user_data/ first, then root fallback ──
+    if not _load_env("user_data/.env"):
+        _load_env(".env")
+
+    # ── Load config.yaml from user_data/ first, then config/ fallback ──
     if config_path is None:
-        config_path = os.environ.get("CONFIG_PATH", "config/config.yaml")
+        config_path = os.environ.get("CONFIG_PATH", None)
+        if config_path is None:
+            if Path("user_data/config.yaml").exists():
+                config_path = "user_data/config.yaml"
+            else:
+                config_path = "config/config.yaml"
+
     data = _load_yaml(config_path)
-    # Allow env overrides for secrets
+
+    # ── Secrets — always loaded from .env (override any yaml values) ──
     if os.environ.get("TELEGRAM_BOT_TOKEN"):
         data.setdefault("telegram", {})["bot_token"] = os.environ["TELEGRAM_BOT_TOKEN"]
     if os.environ.get("TELEGRAM_CHAT_ID"):
@@ -145,8 +177,16 @@ def load_settings(config_path: str = None) -> Settings:
         data.setdefault("naukri", {})["email"] = os.environ["NAUKRI_EMAIL"]
     if os.environ.get("NAUKRI_PASSWORD"):
         data.setdefault("naukri", {})["password"] = os.environ["NAUKRI_PASSWORD"]
+
+    # ── LLM API keys ──
+    if os.environ.get("GEMINI_API_KEY"):
+        data.setdefault("llm", {})["gemini_api_key"] = os.environ["GEMINI_API_KEY"]
+    if os.environ.get("GROQ_API_KEY"):
+        data.setdefault("llm", {})["groq_api_key"] = os.environ["GROQ_API_KEY"]
+
     return Settings(**data)
 
 
 # Singleton
 settings: Settings = load_settings()
+

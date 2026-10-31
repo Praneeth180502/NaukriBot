@@ -1,0 +1,209 @@
+"""
+LLM Router — Multi-provider fallback chain.
+
+Priority order (all free tiers):
+  1. Google Gemini 2.0 Flash  — 1,500 req/day  (primary)
+  2. Groq Llama 3.1 8B        — 14,400 req/day (fallback)
+  3. Rule-based fallback       — always available, no LLM needed
+
+Usage:
+    from app.services.llm_router import llm_router
+
+    response = await llm_router.complete(
+        prompt="...",
+        system="...",
+        task="chatbot_answer",       # used for logging
+    )
+    print(response.text)             # always returns something
+    print(response.provider)         # "gemini" | "groq" | "rule_based"
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from dataclasses import dataclass, field
+from typing import Optional, Callable
+
+from app.core.logging import logger
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Response container
+# ─────────────────────────────────────────────────────────────────────────────
+
+@dataclass
+class LLMResponse:
+    text: str
+    provider: str                  # which provider actually answered
+    model: str
+    success: bool = True
+    error: Optional[str] = None
+    tokens_used: Optional[int] = None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Individual provider callers
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _call_gemini(prompt: str, system: str) -> LLMResponse:
+    """Call Google Gemini 2.0 Flash (1,500 req/day free)."""
+    import google.generativeai as genai
+    from app.core.config import settings
+
+    api_key = settings.llm.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY not set in .env")
+
+    genai.configure(api_key=api_key)
+    model = genai.GenerativeModel(
+        model_name="gemini-2.0-flash",
+        system_instruction=system,
+    )
+    response = await asyncio.to_thread(
+        model.generate_content, prompt
+    )
+    text = response.text.strip()
+    return LLMResponse(text=text, provider="gemini", model="gemini-2.0-flash")
+
+
+async def _call_groq(prompt: str, system: str) -> LLMResponse:
+    """Call Groq Llama 3.1 8B Instant (14,400 req/day free)."""
+    import httpx
+    from app.core.config import settings
+
+    api_key = settings.llm.groq_api_key or os.getenv("GROQ_API_KEY", "")
+    if not api_key:
+        raise ValueError("GROQ_API_KEY not set in .env")
+
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": "llama-3.1-8b-instant",
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user",   "content": prompt},
+                ],
+                "max_tokens": 512,
+                "temperature": 0.2,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        text = data["choices"][0]["message"]["content"].strip()
+        tokens = data.get("usage", {}).get("total_tokens")
+        return LLMResponse(
+            text=text,
+            provider="groq",
+            model="llama-3.1-8b-instant",
+            tokens_used=tokens,
+        )
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LLM Router
+# ─────────────────────────────────────────────────────────────────────────────
+
+class LLMRouter:
+    """
+    Tries providers in order. On rate-limit (429) or quota error,
+    automatically falls through to the next provider.
+    Last resort is a rule-based fallback that always returns something.
+    """
+
+    # Errors that should trigger fallback (rate limits / quota exhausted)
+    FALLBACK_ERRORS = (
+        "429",
+        "quota",
+        "rate limit",
+        "resource_exhausted",
+        "RESOURCE_EXHAUSTED",
+        "too many requests",
+    )
+
+    def __init__(self):
+        # Provider chain — Gemini first, Groq as fallback
+        self._providers: list[tuple[str, Callable]] = [
+            ("gemini", _call_gemini),
+            ("groq",   _call_groq),
+        ]
+        # Track which providers are exhausted for the day (reset at midnight)
+        self._exhausted: set[str] = set()
+
+    def _is_quota_error(self, error: Exception) -> bool:
+        msg = str(error).lower()
+        return any(marker.lower() in msg for marker in self.FALLBACK_ERRORS)
+
+    async def complete(
+        self,
+        prompt: str,
+        system: str = "You are a helpful assistant.",
+        task: str = "general",                    # used for logging/tracing
+        rule_based_fallback: Optional[str] = None,  # returned if all LLMs fail
+    ) -> LLMResponse:
+        """
+        Call LLMs in priority order. Falls back on 429/quota errors.
+        Always returns an LLMResponse — never raises.
+        """
+        for provider_name, caller in self._providers:
+            if provider_name in self._exhausted:
+                logger.debug(f"[LLMRouter] Skipping {provider_name} (marked exhausted)")
+                continue
+
+            try:
+                logger.debug(f"[LLMRouter] Trying {provider_name} for task={task}")
+                response = await caller(prompt, system)
+                logger.success(f"[LLMRouter] {provider_name} succeeded for task={task}")
+                return response
+
+            except Exception as e:
+                if self._is_quota_error(e):
+                    logger.warning(
+                        f"[LLMRouter] {provider_name} quota exhausted for task={task}: {e}. "
+                        f"Trying next provider..."
+                    )
+                    self._exhausted.add(provider_name)
+                else:
+                    # Non-quota error (network, bad key, etc.) — still try next
+                    logger.warning(
+                        f"[LLMRouter] {provider_name} error for task={task}: {e}. Trying next..."
+                    )
+
+        # Both LLMs exhausted — fall back to rule-based (existing bot logic)
+        fallback_text = rule_based_fallback or "I'm unable to process this right now. Please try again later."
+        logger.warning(
+            f"[LLMRouter] Gemini + Groq both exhausted for task={task}. Using rule-based fallback."
+        )
+        return LLMResponse(
+            text=fallback_text,
+            provider="rule_based",
+            model="none",
+            success=False,
+            error="All providers exhausted",
+        )
+
+    def reset_exhausted(self):
+        """Call this at midnight or start of day to reset rate-limit memory."""
+        if self._exhausted:
+            logger.info(f"[LLMRouter] Resetting exhausted providers: {self._exhausted}")
+        self._exhausted.clear()
+
+    @property
+    def active_provider(self) -> str:
+        """Returns the name of the next provider that would be tried."""
+        for name, _ in self._providers:
+            if name not in self._exhausted:
+                return name
+        return "rule_based"  # both exhausted, bot uses existing logic
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Singleton
+# ─────────────────────────────────────────────────────────────────────────────
+
+llm_router = LLMRouter()

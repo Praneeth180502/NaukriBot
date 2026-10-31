@@ -2,6 +2,7 @@
 Naukri Chatbot Auto-Answer Handler.
 Handles chatbot questionnaires/popups that appear when applying for jobs on Naukri.com.
 Dynamically detects questions, options, inputs, and submits answers based on user profile/config.
+Now powered by LLM (Gemini → Groq → rule-based fallback) with guardrails.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from playwright.async_api import Page, Frame, ElementHandle
 
 from app.core.config import settings
 from app.core.logging import logger
+from app.services.llm_guardrails import LLMGuardrails
 
 
 class ChatbotHandler:
@@ -106,6 +108,33 @@ class ChatbotHandler:
         self.page = page
         self.profile = profile_data
         self.cb_config = getattr(settings.naukri, "chatbot_answers", None)
+        self.guardrails = LLMGuardrails(profile_data=profile_data)
+
+        # Build a compact profile summary for LLM context (called once)
+        self._profile_summary = self._build_profile_summary()
+
+    def _build_profile_summary(self) -> str:
+        """Create a compact text summary of the candidate for LLM prompts."""
+        cfg = self.cb_config
+        profile = self.profile
+        parts = []
+        if profile:
+            if getattr(profile, "name", ""):
+                parts.append(f"Name: {profile.name}")
+            if getattr(profile, "total_experience_years", None) is not None:
+                parts.append(f"Experience: {profile.total_experience_years} years")
+            if getattr(profile, "preferred_locations", []):
+                parts.append(f"Preferred locations: {', '.join(profile.preferred_locations)}")
+            if getattr(profile, "skills", []):
+                parts.append(f"Skills: {', '.join(profile.skills[:15])}")
+        if cfg:
+            parts.append(f"Notice period: {getattr(cfg, 'notice_period_days', 0)} days")
+            parts.append(f"Current CTC: {getattr(cfg, 'current_ctc_lpa', '4')} LPA")
+            parts.append(f"Expected CTC: {getattr(cfg, 'expected_ctc_lpa', '8')} LPA")
+            parts.append(f"Current location: {getattr(cfg, 'current_location', 'Hyderabad')}")
+            parts.append(f"Willing to relocate: {getattr(cfg, 'willing_to_relocate', True)}")
+            parts.append(f"Highest qualification: {getattr(cfg, 'highest_qualification', 'B.Tech')}")
+        return "\n".join(parts) if parts else "Fresher candidate, B.Tech, Hyderabad, immediate joiner."
 
     async def is_chatbot_visible(self) -> bool:
         """Check if any chatbot container or active prompt is visible."""
@@ -268,8 +297,67 @@ class ChatbotHandler:
 
     def _select_best_option(self, options: List[str], q_text: str) -> int:
         """
-        Determines the index of the best option based on question context & profile data.
+        Determines the best option using LLM first, falls back to rule-based logic.
+        LLM is called via a new thread to avoid event loop conflicts.
         """
+        # ── Try LLM first ──────────────────────────────────────────────────────
+        try:
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(
+                    asyncio.run,
+                    self._llm_select_option(options, q_text)
+                )
+                idx = future.result(timeout=10)
+                if idx is not None:
+                    logger.debug(f"[ChatbotHandler] LLM selected option index {idx}: {options[idx]!r}")
+                    return idx
+        except Exception as e:
+            logger.debug(f"[ChatbotHandler] LLM option selection skipped: {e}")
+
+        # ── Rule-based fallback ───────────────────────────────────────────────
+        return self._rule_based_select_option(options, q_text)
+
+    async def _llm_select_option(self, options: List[str], q_text: str) -> Optional[int]:
+        """Ask LLM which option index to pick. Returns None if LLM is unavailable or guardrail fails."""
+        from app.services.llm_router import llm_router
+
+        # ── INPUT GUARDRAIL: sanitise question before sending to LLM ──
+        sanitised = self.guardrails.sanitise_question(q_text)
+        if not sanitised.passed:
+            logger.warning(f"[Guardrails] Input blocked: {sanitised.reason}")
+            return None
+        safe_question = sanitised.cleaned_value
+
+        options_str = "\n".join(f"{i}. {opt}" for i, opt in enumerate(options))
+        prompt = (
+            f"You are filling out a job application form on behalf of a candidate.\n\n"
+            f"Candidate profile:\n{self._profile_summary}\n\n"
+            f"Question asked by recruiter chatbot:\n{safe_question}\n\n"
+            f"Available options (choose ONE):\n{options_str}\n\n"
+            f"Reply with ONLY the option number (0-based index). Nothing else."
+        )
+        response = await llm_router.complete(
+            prompt=prompt,
+            system="You are a job application assistant. Reply only with a single integer — the index of the best option.",
+            task="chatbot_option_select",
+        )
+        if response.provider == "rule_based":
+            return None
+
+        # ── OUTPUT GUARDRAIL: validate index is within range ──
+        match = re.search(r"\d+", response.text.strip())
+        if match:
+            idx = int(match.group())
+            result = self.guardrails.validate_option_index(idx, options)
+            if result.passed:
+                return idx
+            else:
+                logger.warning(f"[Guardrails] Option index rejected: {result.reason}")
+        return None
+
+    def _rule_based_select_option(self, options: List[str], q_text: str) -> int:
+        """Original keyword-matching option selector (unchanged, used as fallback)."""
         q_lower = q_text.lower()
         opts_lower = [o.lower() for o in options]
 
@@ -362,7 +450,61 @@ class ChatbotHandler:
             return False
 
     def _generate_text_answer(self, q_text: str) -> str:
-        """Generates smart text response matching question context."""
+        """Generates answer using LLM first, falls back to rule-based logic."""
+        # ── Try LLM first ──────────────────────────────────────────────────────
+        try:
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(
+                    asyncio.run,
+                    self._llm_generate_answer(q_text)
+                )
+                answer = future.result(timeout=10)
+                if answer:
+                    logger.debug(f"[ChatbotHandler] LLM answered: {answer!r}")
+                    return answer
+        except Exception as e:
+            logger.debug(f"[ChatbotHandler] LLM text answer skipped: {e}")
+
+        # ── Rule-based fallback ───────────────────────────────────────────────
+        return self._rule_based_text_answer(q_text)
+
+    async def _llm_generate_answer(self, q_text: str) -> str:
+        """Ask LLM to write the answer text. Returns empty string if unavailable or guardrail fails."""
+        from app.services.llm_router import llm_router
+
+        # ── INPUT GUARDRAIL: sanitise question before sending to LLM ──
+        sanitised = self.guardrails.sanitise_question(q_text)
+        if not sanitised.passed:
+            logger.warning(f"[Guardrails] Input blocked: {sanitised.reason}")
+            return ""
+        safe_question = sanitised.cleaned_value
+
+        prompt = (
+            f"You are filling out a job application form on behalf of a candidate.\n\n"
+            f"Candidate profile:\n{self._profile_summary}\n\n"
+            f"Question from recruiter chatbot:\n{safe_question}\n\n"
+            f"Write a SHORT, factual answer (1 sentence max, no explanation). "
+            f"Use numbers and facts from the profile above."
+        )
+        response = await llm_router.complete(
+            prompt=prompt,
+            system="You are a job application assistant. Give short factual answers only. No preamble.",
+            task="chatbot_text_answer",
+        )
+        if response.provider == "rule_based" or not response.text:
+            return ""
+
+        # ── OUTPUT GUARDRAIL: validate the answer before using it ──
+        result = self.guardrails.validate_text_answer(response.text, safe_question)
+        if not result.passed:
+            logger.warning(f"[Guardrails] LLM answer rejected: {result.reason}")
+            return ""  # triggers rule-based fallback
+
+        return result.cleaned_value
+
+    def _rule_based_text_answer(self, q_text: str) -> str:
+        """Original rule-based text answer generator (unchanged, used as fallback)."""
         q_lower = q_text.lower()
 
         # Notice period

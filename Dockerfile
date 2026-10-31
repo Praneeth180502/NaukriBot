@@ -44,6 +44,24 @@ RUN pip install --no-cache-dir --upgrade pip && \
 RUN mkdir -p /ms-playwright && \
     playwright install chromium --with-deps
 
+# ── Optional: Lightpanda fast-fetch binary (Linux x86_64) ─────────────────────
+# 9× faster and 16× less RAM than Chromium for stateless read-only page fetches.
+# Used as a fast path in get_job_detail() — Playwright is always the fallback.
+# Set build arg INSTALL_LIGHTPANDA=true to enable (default: false).
+# If the download fails (network issue), the build continues without it.
+ARG INSTALL_LIGHTPANDA=false
+RUN if [ "$INSTALL_LIGHTPANDA" = "true" ]; then \
+        echo "Installing Lightpanda..." && \
+        curl -fL \
+            -o /usr/local/bin/lightpanda \
+            "https://github.com/lightpanda-io/browser/releases/download/nightly/lightpanda-x86_64-linux" \
+        && chmod +x /usr/local/bin/lightpanda \
+        && echo "Lightpanda installed: $(/usr/local/bin/lightpanda version 2>/dev/null || echo 'ok')" \
+        || echo "Warning: Lightpanda download failed — continuing without it (Playwright fallback active)"; \
+    else \
+        echo "INSTALL_LIGHTPANDA not set — skipping Lightpanda (use build arg to enable)"; \
+    fi
+
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
 FROM python:3.11-slim AS runtime
 
