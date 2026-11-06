@@ -75,6 +75,19 @@ api:
   port: 8000
   reload: false
 
+# --- AI Guardrails (see GUARDRAILS.md) ---
+guardrails:
+  enabled: true
+  block_threshold: 60      # risk score (0-100) at/above which a job is blocked
+  warn_threshold: 25       # risk score at/above which a job is flagged
+  max_text_chars: 8000
+  allowed_apply_domains:   # only https links on these domains are sent as apply links
+    - "naukri.com"
+  extra_blocked_terms: []  # extra keywords to mask in outgoing messages
+  rate_limits: {}          # per-action budgets; empty = built-in defaults
+  audit_log_path: "data/logs/guardrail_audit.jsonl"
+  state_path: "data/cache/rate_limits.json"
+
 # --- Known reputable companies (boosts company score) ---
 reputable_companies:
   tier1:

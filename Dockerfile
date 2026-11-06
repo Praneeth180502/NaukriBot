@@ -35,6 +35,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libasound2 \
     && rm -rf /var/lib/apt/lists/*
 
+# ── CPU-only torch first ─────────────────────────────────────────────────────
+# sentence-transformers depends on torch; PyPI's default wheel drags in the
+# full NVIDIA CUDA stack (~2.5 GB) which is useless in this CPU image.
+# Pre-installing the CPU build from the PyTorch index means the later
+# requirements install reuses it instead of downloading GPU wheels.
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+
 # Install Python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \

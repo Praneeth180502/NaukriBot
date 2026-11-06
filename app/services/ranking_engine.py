@@ -11,6 +11,7 @@ from typing import List, Optional
 from app.core.config import settings
 from app.core.logging import logger
 from app.db.models import Job, UserProfile, UserSkill
+from app.guardrails import get_pipeline
 from app.services.embedding_engine import get_embedding_engine
 from app.services.skill_taxonomy import normalize_skill, ALL_SKILLS_LOWER
 
@@ -116,7 +117,15 @@ class RankingEngine:
             " ".join(job.get_required_skills()),
             job.description or "",
         ]
-        return " ".join(p for p in parts if p)
+        raw = " ".join(p for p in parts if p)
+        # Strip injection lines + redact any secrets/PII before the text is
+        # embedded. Blocked jobs are already filtered upstream at persist time,
+        # so on a hard block we degrade gracefully to the neutralised text.
+        try:
+            return get_pipeline().prepare_for_ai(raw, "job")
+        except Exception as e:
+            logger.warning(f"Job text guardrail fallback: {e}")
+            return get_pipeline().scanner.neutralize_injection(raw)
 
 
 class SkillGapAnalyzer:

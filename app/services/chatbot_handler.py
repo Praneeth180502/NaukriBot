@@ -13,6 +13,7 @@ from playwright.async_api import Page, Frame, ElementHandle
 
 from app.core.config import settings
 from app.core.logging import logger
+from app.guardrails import get_pipeline
 from app.services.llm_guardrails import LLMGuardrails
 
 
@@ -109,6 +110,7 @@ class ChatbotHandler:
         self.profile = profile_data
         self.cb_config = getattr(settings.naukri, "chatbot_answers", None)
         self.guardrails = LLMGuardrails(profile_data=profile_data)
+        self.pipeline = get_pipeline()
 
         # Build a compact profile summary for LLM context (called once)
         self._profile_summary = self._build_profile_summary()
@@ -201,6 +203,21 @@ class ChatbotHandler:
             q_text = await self._extract_latest_question(context)
             logger.info(f"[Chatbot Turn {turn}/{max_turns}] Question detected: {q_text!r}")
 
+            # ── Guardrail: screen the screening question before answering ──
+            decision = self.pipeline.questions.screen(q_text)
+            if decision.action != "answer":
+                logger.warning(
+                    f"[Chatbot Turn {turn}] Question NOT auto-answered ({decision.action}): "
+                    f"{q_text[:80]!r} — {decision.reason}"
+                )
+                await self._escalate_or_skip(q_text, decision)
+                # Move past this question without guessing, then continue.
+                if await self._click_next_or_send(context):
+                    await asyncio.sleep(1.5)
+                    continue
+                await asyncio.sleep(1.5)
+                continue
+
             # Try answering option buttons / pills / radios
             answered = await self._handle_options(context, q_text)
             if answered:
@@ -254,6 +271,16 @@ class ChatbotHandler:
             pass
 
         return ""
+
+    async def _escalate_or_skip(self, q_text: str, decision) -> None:
+        """
+        A question was refused/escalated by the guardrails. We never auto-answer
+        it; just record it so the human can review the application later.
+        """
+        logger.warning(
+            f"[Chatbot] Escalating question for human review: {q_text[:100]!r} "
+            f"(categories: {', '.join(sorted(decision.categories)) or 'n/a'})"
+        )
 
     async def _handle_options(self, context: Union[Page, Frame], q_text: str) -> bool:
         """Find option buttons/chips, determine best match, and click."""
@@ -432,6 +459,14 @@ class ChatbotHandler:
 
         # Formulate answer text based on question & profile/config
         answer_text = self._generate_text_answer(q_text)
+
+        # ── Last line of defence: an answer must never contain a secret ──
+        try:
+            answer_text = self.pipeline.questions.screen_answer(answer_text)
+        except Exception as e:
+            logger.error(f"[Guardrails] Text answer blocked before typing: {e}")
+            return False
+
         logger.info(f"Typing chatbot answer: {answer_text!r} for question: {q_text!r}")
 
         try:

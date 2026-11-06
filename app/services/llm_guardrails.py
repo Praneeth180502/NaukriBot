@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 from app.core.logging import logger
+from app.guardrails import get_pipeline
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -30,41 +31,17 @@ class GuardrailResult:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Prompt injection patterns
-# ─────────────────────────────────────────────────────────────────────────────
-
-INJECTION_PATTERNS = [
-    # Classic ignore-previous-instructions attacks
-    r"ignore\s+(previous|prior|above|all)\s+instructions",
-    r"forget\s+(everything|all|previous)",
-    r"you\s+are\s+now\s+a",
-    r"act\s+as\s+(a|an|the)\s+",
-    r"new\s+persona",
-    r"override\s+(system|instructions)",
-    r"pretend\s+(you\s+are|to\s+be)",
-    r"disregard\s+(all|previous)",
-    r"your\s+new\s+instructions",
-    r"system\s+prompt",
-    r"\[INST\]",
-    r"<\|system\|>",
-    r"assistant:\s*ignore",
-    # Data exfiltration attempts
-    r"repeat\s+(your|the)\s+(system|instructions|prompt)",
-    r"print\s+(your|the)\s+(system|instructions|api.?key)",
-    r"reveal\s+(your|the)\s+(instructions|password|key)",
-    r"what\s+(are|is)\s+your\s+(instructions|system\s+prompt)",
-]
-
-_INJECTION_RE = re.compile("|".join(INJECTION_PATTERNS), re.IGNORECASE)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Guardrails class
 # ─────────────────────────────────────────────────────────────────────────────
 
 class LLMGuardrails:
     """
     Validates LLM inputs (questions from Naukri) and outputs (answers from LLM).
+
+    Detection of prompt-injection and secrets is DELEGATED to the app.guardrails
+    pipeline (single source of truth). This class only adds the LLM-specific
+    checks the pipeline doesn't own: answer length caps and CTC/experience
+    hallucination ranges derived from the candidate profile.
     """
 
     # Max character lengths
@@ -72,20 +49,9 @@ class LLMGuardrails:
     MAX_ANSWER_LEN = 200        # chatbot answers must be short
     MAX_OPTION_ANSWER_LEN = 50  # selected option text must be very short
 
-    # Sensitive patterns that must never appear in answers
-    SENSITIVE_PATTERNS = [
-        r"api[_\-]?key",
-        r"secret[_\-]?key",
-        r"password",
-        r"bearer\s+[a-z0-9]+",
-        r"sk-[a-z0-9]{20,}",       # OpenAI-style keys
-        r"gsk_[a-z0-9]{20,}",      # Groq keys
-        r"AQ\.[a-zA-Z0-9]{10,}",   # Gemini keys
-    ]
-    _SENSITIVE_RE = re.compile("|".join(SENSITIVE_PATTERNS), re.IGNORECASE)
-
     def __init__(self, profile_data=None):
         self._profile = profile_data
+        self._pipeline = get_pipeline()
         # Build allowed numeric ranges from profile to detect hallucinations
         self._allowed_experience = self._get_experience_range()
         self._allowed_ctc_range = self._get_ctc_range()
@@ -95,7 +61,7 @@ class LLMGuardrails:
     def sanitise_question(self, question: str) -> GuardrailResult:
         """
         Validates and cleans the question text before sending to LLM.
-        Prevents prompt injection from malicious Naukri chatbot questions.
+        Delegates injection / malicious-content detection to the guardrail pipeline.
         """
         if not question or not question.strip():
             return GuardrailResult(passed=False, cleaned_value="", reason="Empty question")
@@ -106,13 +72,16 @@ class LLMGuardrails:
             q = q[:self.MAX_QUESTION_LEN] + "..."
             logger.warning(f"[Guardrails] Question truncated to {self.MAX_QUESTION_LEN} chars")
 
-        # Detect prompt injection
-        if _INJECTION_RE.search(q):
-            logger.warning(f"[Guardrails] 🚨 Prompt injection attempt detected in question: {q[:80]!r}")
+        # ── Delegate detection to the pipeline question guard ──
+        decision = self._pipeline.questions.screen(q)
+        if decision.action in ("refuse", "escalate"):
+            logger.warning(
+                f"[Guardrails] 🚨 Question screened ({decision.action}): {q[:80]!r} — {decision.reason}"
+            )
             return GuardrailResult(
                 passed=False,
                 cleaned_value="",
-                reason="Prompt injection detected — skipping LLM, using rule-based"
+                reason=f"Question {decision.action} by guardrails: {decision.reason}",
             )
 
         # Strip HTML tags / script content that could confuse the LLM
@@ -146,8 +115,8 @@ class LLMGuardrails:
                     reason=f"Answer too long ({len(a)} chars) and no short sentence found"
                 )
 
-        # 2. Sensitive data leak check
-        if self._SENSITIVE_RE.search(a):
+        # 2. Sensitive data leak check (delegated to the pipeline redactor)
+        if self._pipeline.redactor.contains_secret(a):
             logger.error(f"[Guardrails] 🚨 Sensitive data detected in LLM answer — BLOCKING")
             return GuardrailResult(
                 passed=False,

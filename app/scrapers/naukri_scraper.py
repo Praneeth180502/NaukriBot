@@ -28,6 +28,7 @@ except ImportError:
 
 from app.core.config import settings
 from app.core.logging import logger
+from app.guardrails import get_pipeline
 from app.services.chatbot_handler import ChatbotHandler
 
 
@@ -262,6 +263,12 @@ class NaukriScraper:
 
     async def login(self) -> bool:
         logger.info("Logging into Naukri...")
+        # Rate limit login attempts to avoid triggering Naukri account lockout
+        try:
+            get_pipeline().limiter.acquire("login_attempt")
+        except Exception as e:
+            logger.warning(f"[guardrail] Login rate-limited: {e}")
+            return False
         page = await self._new_page()
         debug_dir = Path("data/cache")
         debug_dir.mkdir(parents=True, exist_ok=True)
@@ -984,6 +991,13 @@ class NaukriScraper:
         """
         if not self._logged_in:
             await self.login()
+
+        # Rate limit auto-apply actions per cycle/day to stay human-plausible
+        try:
+            get_pipeline().limiter.acquire("auto_apply")
+        except Exception as e:
+            logger.warning(f"[guardrail] Auto-apply rate-limited, skipping: {e}")
+            return False
 
         page = await self._new_page()
         try:

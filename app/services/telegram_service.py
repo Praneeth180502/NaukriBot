@@ -14,6 +14,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 from app.core.config import settings
 from app.core.logging import logger
 from app.db.models import Job, UserSkill
+from app.guardrails import get_pipeline, GuardrailViolation
 
 
 class TelegramService:
@@ -26,6 +27,7 @@ class TelegramService:
     def __init__(self):
         self._bot: Optional[Bot] = None
         self._app: Optional[Application] = None
+        self._guard = get_pipeline()
 
     def _get_bot(self) -> Optional[Bot]:
         if not settings.telegram.bot_token:
@@ -56,6 +58,13 @@ class TelegramService:
         )
         required_text = ", ".join((job.required_skills or [])[:6]) or "Not specified"
 
+        # Guardrail: only send the apply link if it is https + on the allowlist
+        safe_url = self._guard.safe_apply_url(job.apply_url or "")
+        link_line = (
+            f"🔗 [Apply Now]({safe_url})" if safe_url
+            else "🔗 Apply link withheld (unapproved domain)"
+        )
+
         message = (
             f"{emoji} *High Match Job Found!*\n\n"
             f"*Role:* {self._esc(job.title)}\n"
@@ -67,8 +76,14 @@ class TelegramService:
             f"  Skill match: {job.skill_match_score or 0:.0f}%\n\n"
             f"🛠 *Required Skills:* {self._esc(required_text)}\n\n"
             f"📚 *Missing Skills:*\n{gaps_text}\n\n"
-            f"🔗 [Apply Now]({job.apply_url})"
+            f"{link_line}"
         )
+
+        try:
+            message = self._guard.check_outgoing(message)
+        except GuardrailViolation as e:
+            logger.error(f"Alert withheld by guardrails: {e.message}")
+            return
 
         try:
             await bot.send_message(
@@ -84,6 +99,11 @@ class TelegramService:
     async def send_message(self, text: str):
         bot = self._get_bot()
         if not bot:
+            return
+        try:
+            text = self._guard.check_outgoing(text)
+        except GuardrailViolation as e:
+            logger.error(f"Message withheld by guardrails: {e.message}")
             return
         try:
             await bot.send_message(
@@ -106,16 +126,34 @@ class TelegramService:
         )
         self._app = app
 
-        # Inject agent reference via closure
-        app.add_handler(CommandHandler("start", self._cmd_start))
-        app.add_handler(CommandHandler("jobs", lambda u, c: self._cmd_jobs(u, c, agent)))
-        app.add_handler(CommandHandler("topjobs", lambda u, c: self._cmd_topjobs(u, c, agent)))
-        app.add_handler(CommandHandler("newjobs", lambda u, c: self._cmd_newjobs(u, c, agent)))
-        app.add_handler(CommandHandler("stats", lambda u, c: self._cmd_stats(u, c, agent)))
-        app.add_handler(CommandHandler("companies", lambda u, c: self._cmd_companies(u, c, agent)))
-        app.add_handler(CommandHandler("skillgaps", lambda u, c: self._cmd_skillgaps(u, c, agent)))
+        # Inject agent reference via closure. Every command is wrapped with an
+        # allow-list + rate-limit guard so strangers can't drive the bot.
+        guard = self._authorized
+        app.add_handler(CommandHandler("start", guard(self._cmd_start)))
+        app.add_handler(CommandHandler("jobs", guard(lambda u, c: self._cmd_jobs(u, c, agent))))
+        app.add_handler(CommandHandler("topjobs", guard(lambda u, c: self._cmd_topjobs(u, c, agent))))
+        app.add_handler(CommandHandler("newjobs", guard(lambda u, c: self._cmd_newjobs(u, c, agent))))
+        app.add_handler(CommandHandler("stats", guard(lambda u, c: self._cmd_stats(u, c, agent))))
+        app.add_handler(CommandHandler("companies", guard(lambda u, c: self._cmd_companies(u, c, agent))))
+        app.add_handler(CommandHandler("skillgaps", guard(lambda u, c: self._cmd_skillgaps(u, c, agent))))
 
         return app
+
+    def _authorized(self, handler):
+        """Wrap a command handler: enforce chat-ID allow-list + command budget."""
+        async def wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE):
+            chat_id = str(getattr(update.effective_chat, "id", "") or "")
+            allowed = str(settings.telegram.chat_id or "")
+            if allowed and chat_id != allowed:
+                logger.warning(f"[guardrail] Unauthorized Telegram chat_id={chat_id} — ignored")
+                return
+            try:
+                self._guard.limiter.acquire("telegram_command")
+            except Exception as e:
+                logger.warning(f"[guardrail] Command rate-limited: {e}")
+                return
+            return await handler(update, context)
+        return wrapped
 
     # ── Command handlers ──────────────────────────────────────────────────
 

@@ -1,0 +1,33 @@
+# ── Version control ──────────────────────────────────────────────────────────
+.git
+.gitignore
+
+# ── Python artifacts ──────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+venv/
+.venv/
+
+# ── Runtime data (mounted via docker-compose volume instead) ─────────────────
+data/
+config/
+user_data/
+company_apply/__pycache__/
+
+# ── Logs / temp ───────────────────────────────────────────────────────────────
+*.log
+pip_out.txt
+
+# ── Docs & binaries not needed at build ───────────────────────────────────────
+*.pdf
+docs/
+
+# ── Docker files themselves ───────────────────────────────────────────────────
+Dockerfile
+docker-compose.yml
+
+# ── Secrets ───────────────────────────────────────────────────────────────────
+.env
+user_data/.env

@@ -24,6 +24,7 @@ from typing import List, Optional
 
 from app.core.config import settings
 from app.core.logging import logger
+from app.guardrails import get_pipeline
 from app.db.models import (
     Application,
     ApplicationStatus,
@@ -158,6 +159,7 @@ class JobHunterAgent:
         self.learning     = LearningEngine()
         self.telegram     = TelegramService()
         self.profile_engine = ProfileEngine()
+        self.guardrails   = get_pipeline()
         self._profile_cache: Optional[ProfileData] = None
 
     # ── Bootstrap ─────────────────────────────────────────────────────────
@@ -167,7 +169,11 @@ class JobHunterAgent:
         self.embedding.load()
         self._profile_cache = await self._load_profile()
         if self._profile_cache and self._profile_cache.resume_text:
-            self.embedding.set_resume_embedding(self._profile_cache.resume_text)
+            # Redact PII (name/email/phone) before the resume reaches the embedding model
+            safe_resume = self.guardrails.prepare_resume_for_ai(
+                self._profile_cache.resume_text, self._profile_cache.name
+            )
+            self.embedding.set_resume_embedding(safe_resume)
         logger.success("Agent bootstrap complete")
 
     async def _load_profile(self) -> Optional[ProfileData]:
@@ -342,6 +348,16 @@ class JobHunterAgent:
                 try:
                     existing = db.query(Job).filter_by(external_id=raw.external_id).first()
                     if existing:
+                        continue
+
+                    # Guardrail: scan for scams / injection / credential theft before storing
+                    report = self.guardrails.scan_job(
+                        raw.title, raw.company, raw.description, raw.required_skills
+                    )
+                    if report.blocked:
+                        logger.warning(
+                            f"Blocked unsafe job '{raw.title}' @ {raw.company}: {report.summary()}"
+                        )
                         continue
 
                     exp_data = self._parse_experience(raw.experience)

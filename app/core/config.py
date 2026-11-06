@@ -117,6 +117,19 @@ class LLMConfig(BaseModel):
     groq_api_key: str = ""
 
 
+class GuardrailsConfig(BaseModel):
+    """Settings for the app/guardrails safety layer (see GUARDRAILS.md)."""
+    enabled: bool = True
+    block_threshold: int = 60
+    warn_threshold: int = 25
+    max_text_chars: int = 8000
+    allowed_apply_domains: List[str] = ["naukri.com"]
+    extra_blocked_terms: List[str] = []
+    rate_limits: dict = {}
+    audit_log_path: str = "data/logs/guardrail_audit.jsonl"
+    state_path: str = "data/cache/rate_limits.json"
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Root settings
 # ─────────────────────────────────────────────────────────────────────────────
@@ -132,6 +145,7 @@ class Settings(BaseModel):
     api: ApiConfig = ApiConfig()
     reputable_companies: ReputableCompanies = ReputableCompanies()
     llm: LLMConfig = LLMConfig()
+    guardrails: GuardrailsConfig = GuardrailsConfig()
 
 
 def _load_yaml(path: str) -> dict:
