@@ -2,32 +2,44 @@
 CLI management tool — ai_job_hunter admin commands.
 
 Usage:
-    python scripts/manage.py profile          # Show current profile
-    python scripts/manage.py jobs [--n 20]    # Show top N jobs
-    python scripts/manage.py gaps             # Show skill gaps
-    python scripts/manage.py stats            # Application statistics
-    python scripts/manage.py export-jobs      # Export jobs to CSV
-    python scripts/manage.py reset-alerts     # Reset alert_sent flags
-    python scripts/manage.py run-once         # Trigger one discovery cycle
+    python manage.py profile          # Show current profile
+    python manage.py jobs [--n 20]    # Show top N jobs
+    python manage.py gaps             # Show skill gaps
+    python manage.py stats            # Application statistics
+    python manage.py credits          # AI Model credit & token audit
+    python manage.py export-jobs      # Export jobs to CSV
+    python manage.py reset-alerts     # Reset alert_sent flags
+    python manage.py run-once         # Trigger one discovery cycle
 """
 from __future__ import annotations
 
 import asyncio
 import csv
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
+
+# Ensure project root & venv site-packages are on sys.path before third-party imports
+PROJECT_ROOT = Path(__file__).resolve().parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+for venv_path in [PROJECT_ROOT / "venv", PROJECT_ROOT / ".venv"]:
+    win_sp = venv_path / "Lib" / "site-packages"
+    if win_sp.is_dir() and str(win_sp) not in sys.path:
+        sys.path.insert(0, str(win_sp))
+    for posix_sp in venv_path.glob("lib/python*/site-packages"):
+        if posix_sp.is_dir() and str(posix_sp) not in sys.path:
+            sys.path.insert(0, str(posix_sp))
+
+os.environ.setdefault("CONFIG_PATH", "config/config.yaml")
 
 import typer
 from rich.console import Console
 from rich.table import Table
 from rich import box
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-import os
-os.environ.setdefault("CONFIG_PATH", "config/config.yaml")
 
 from app.db.session import init_db, session_scope
 from app.db.models import (
@@ -208,6 +220,157 @@ def stats():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Model Credits & Token Audit
+# ─────────────────────────────────────────────────────────────────────────────
+
+@cli.command()
+def applied(
+    limit: int = typer.Option(25, "--limit", "-l", help="Number of applied jobs to show"),
+    min_score: float = typer.Option(0.0, "--min-score", "-s", help="Minimum final score"),
+):
+    """Show jobs applied by the agent and AI models."""
+    from app.services.applied_jobs_service import applied_jobs_service
+
+    summary = applied_jobs_service.get_summary()
+
+    console.rule("[bold cyan]🤖 AI Model Applications[/bold cyan]")
+    console.print(f"  [bold]Total Jobs Applied:[/bold] [bold green]{summary['total_applied']}[/bold green]")
+    console.print(f"  [bold]Today:[/bold] {summary['today_applied']}  |  [bold]This Week:[/bold] {summary['this_week_applied']}  |  [bold]This Month:[/bold] {summary['this_month_applied']}")
+    console.print(f"  [bold]Average Score:[/bold] [yellow]{summary['avg_match_score']}/100[/yellow]  |  [bold]High Match (≥70%):[/bold] [green]{summary['high_match_count']}[/green]")
+    console.print()
+
+    # Breakdown table
+    m_table = Table(title="Application Methods / Channels", box=box.SIMPLE_HEAVY)
+    m_table.add_column("Channel / Notes", style="cyan", width=45)
+    m_table.add_column("Applications Count", justify="right", style="bold green", width=22)
+    for row in summary["method_breakdown"]:
+        m_table.add_row(row["method"], str(row["count"]))
+    console.print(m_table)
+
+    # Detailed table
+    applied_list = applied_jobs_service.get_applied_jobs(limit=limit, min_score=min_score if min_score > 0 else None)
+    if applied_list:
+        j_table = Table(title=f"Recent {len(applied_list)} Applied Jobs", box=box.SIMPLE_HEAVY, show_lines=True)
+        j_table.add_column("#", width=3)
+        j_table.add_column("Title", style="bold white", width=28)
+        j_table.add_column("Company", style="cyan", width=20)
+        j_table.add_column("Location", width=14)
+        j_table.add_column("Score", justify="right", width=7)
+        j_table.add_column("Applied At", width=19)
+        j_table.add_column("Skills", width=22)
+
+        for i, item in enumerate(applied_list, 1):
+            score = item["final_score"]
+            color = "green" if score >= 70 else "yellow" if score >= 50 else "red"
+            j_table.add_row(
+                str(i),
+                item["title"][:26],
+                item["company"][:18],
+                item["location"][:12],
+                f"[{color}]{score:.0f}[/{color}]",
+                item["applied_at"],
+                ", ".join(item["required_skills"][:3]),
+            )
+        console.print(j_table)
+
+
+@cli.command()
+def credits(limit: int = typer.Option(15, "--limit", "-l", help="Number of recent calls to show")):
+    """Show AI model credit, token usage, and daily quota audit."""
+    from app.services.model_audit import model_audit
+
+    summary = model_audit.get_summary()
+    today = summary["today"]
+    all_time = summary["all_time"]
+    q_gemini = summary["quota_status"]["gemini"]
+    q_groq = summary["quota_status"]["groq"]
+
+    console.rule("[bold cyan]AI Model Credit & Token Audit[/bold cyan]")
+    console.print(f"  [bold]Audit Date:[/bold] {summary['date']}")
+    console.print(f"  [bold]Today's Total Calls:[/bold] {today['total_calls']}")
+    console.print(f"  [bold]Today's Total Tokens:[/bold] {today['total_tokens']:,}")
+    console.print(f"  [bold]Theoretical Value Consumed:[/bold] ${today['total_cost_usd']:.5f} (100% covered by Free Tiers)")
+    console.print()
+
+    # Quota table
+    q_table = Table(title="Daily Free Quota Status", box=box.SIMPLE_HEAVY)
+    q_table.add_column("Provider", style="bold white", width=22)
+    q_table.add_column("Used Today", justify="right", width=12)
+    q_table.add_column("Daily Free Limit", justify="right", width=16)
+    q_table.add_column("Remaining", justify="right", style="green", width=12)
+    q_table.add_column("Usage %", justify="right", width=10)
+
+    q_table.add_row(
+        "Google Gemini 2.0 Flash",
+        str(q_gemini["used_today"]),
+        f"{q_gemini['free_limit']:,} req/day",
+        str(q_gemini["remaining"]),
+        f"{q_gemini['used_pct']}%",
+    )
+    q_table.add_row(
+        "Groq Llama 3.1 8B",
+        str(q_groq["used_today"]),
+        f"{q_groq['free_limit']:,} req/day",
+        str(q_groq["remaining"]),
+        f"{q_groq['used_pct']}%",
+    )
+    console.print(q_table)
+
+    # Provider breakdown table
+    p_table = Table(title="Token & Cost Breakdown (Today)", box=box.SIMPLE_HEAVY)
+    p_table.add_column("Provider", style="cyan", width=15)
+    p_table.add_column("Calls", justify="right", width=8)
+    p_table.add_column("Prompt Tokens", justify="right", width=14)
+    p_table.add_column("Completion Tokens", justify="right", width=18)
+    p_table.add_column("Total Tokens", justify="right", width=14)
+    p_table.add_column("Avg Latency", justify="right", width=12)
+    p_table.add_column("Retail Cost", justify="right", style="yellow", width=12)
+
+    for prov, p_data in today["by_provider"].items():
+        if p_data["calls"] > 0:
+            p_table.add_row(
+                prov.capitalize(),
+                str(p_data["calls"]),
+                f"{p_data['prompt_tokens']:,}",
+                f"{p_data['completion_tokens']:,}",
+                f"{p_data['total_tokens']:,}",
+                f"{p_data['avg_latency_ms']:.1f}ms",
+                f"${p_data['cost_usd']:.5f}",
+            )
+    if today["total_calls"] > 0:
+        console.print(p_table)
+
+    # Recent calls table
+    recent_logs = model_audit.get_recent_logs(limit=limit)
+    if recent_logs:
+        log_table = Table(title=f"Recent {len(recent_logs)} Model Calls", box=box.SIMPLE_HEAVY)
+        log_table.add_column("Time (UTC)", width=12)
+        log_table.add_column("Task", width=22)
+        log_table.add_column("Provider", width=12)
+        log_table.add_column("Model", width=20)
+        log_table.add_column("Tokens", justify="right", width=10)
+        log_table.add_column("Latency", justify="right", width=10)
+        log_table.add_column("Status", width=10)
+
+        for log in recent_logs:
+            status_str = "[green]OK[/green]" if log.get("success") else "[red]FAIL[/red]"
+            ts = log.get("timestamp", "")
+            time_str = ts[11:19] if len(ts) >= 19 else ts
+            log_table.add_row(
+                time_str,
+                log.get("task", ""),
+                log.get("provider", ""),
+                log.get("model", ""),
+                str(log.get("total_tokens", 0)),
+                f"{log.get('latency_ms', 0):.0f}ms",
+                status_str,
+            )
+        console.print(log_table)
+    else:
+        console.print("[dim]No model calls logged yet today. Calls are logged automatically when the agent interacts with screening questions.[/dim]")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Export
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -261,6 +424,24 @@ def reset_alerts():
     with session_scope() as db:
         count = db.query(Job).filter_by(alert_sent=True).update({"alert_sent": False})
     console.print(f"[green]Reset {count} alert flags.[/green]")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Dashboard & Web UI
+# ─────────────────────────────────────────────────────────────────────────────
+
+@cli.command()
+def dashboard(
+    host: str = typer.Option("127.0.0.1", "--host", "-h", help="Bind host"),
+    port: int = typer.Option(8000, "--port", "-p", help="Bind port"),
+    reload: bool = typer.Option(False, "--reload", help="Enable auto-reload"),
+):
+    """Launch the Web Frontend Dashboard and API server."""
+    _init()
+    import uvicorn
+    console.print(f"[bold cyan]🚀 Launching NaukriBot Dashboard at:[/bold cyan] [bold green]http://{host}:{port}[/bold green]")
+    console.print("[dim]Press Ctrl+C to stop.[/dim]")
+    uvicorn.run("app.api.main:app", host=host, port=port, reload=reload)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

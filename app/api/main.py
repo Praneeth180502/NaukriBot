@@ -4,14 +4,21 @@ Mounted by uvicorn via: app.api.main:app
 """
 from __future__ import annotations
 
-from fastapi import FastAPI, Depends, HTTPException
+from pathlib import Path
+from typing import Optional
+from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.core.config import settings
 from app.db.session import get_session
 from app.db.models import Job, Application, SkillGap, ApplicationStatus
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(
     title="AI Job Hunter",
@@ -25,6 +32,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# ── Frontend Dashboard ────────────────────────────────────────────────────────
+
+@app.get("/", include_in_schema=False)
+@app.get("/dashboard", include_in_schema=False)
+def serve_dashboard():
+    dashboard_file = STATIC_DIR / "dashboard.html"
+    if not dashboard_file.exists():
+        raise HTTPException(status_code=404, detail="Dashboard UI not found")
+    return FileResponse(str(dashboard_file))
 
 
 # ── Health ────────────────────────────────────────────────────────────────────
@@ -107,6 +127,42 @@ def list_applications(db: Session = Depends(get_session)):
         }
         for a in apps
     ]
+
+
+@app.get("/applied-jobs", tags=["Applications"])
+def list_applied_jobs(
+    limit: int = Query(100, ge=1, le=500),
+    min_score: Optional[float] = Query(None, ge=0, le=100),
+):
+    """Return enriched applied jobs list joined with job metadata and model summary."""
+    from app.services.applied_jobs_service import applied_jobs_service
+    return {
+        "summary": applied_jobs_service.get_summary(),
+        "jobs": applied_jobs_service.get_applied_jobs(limit=limit, min_score=min_score),
+    }
+
+
+@app.get("/applied-jobs/summary", tags=["Applications"])
+def get_applied_jobs_summary():
+    """Return summary statistics of applied jobs and active AI model quotas."""
+    from app.services.applied_jobs_service import applied_jobs_service
+    return applied_jobs_service.get_summary()
+
+
+# ── Model Audit & Credit Usage ────────────────────────────────────────────────
+
+@app.get("/audit/models", tags=["Model Audit"])
+def get_model_audit_summary():
+    """Return model credit and token usage summary (today, all-time, quotas, costs)."""
+    from app.services.model_audit import model_audit
+    return model_audit.get_summary()
+
+
+@app.get("/audit/models/logs", tags=["Model Audit"])
+def get_model_audit_logs(limit: int = 50):
+    """Return the most recent model call audit records."""
+    from app.services.model_audit import model_audit
+    return model_audit.get_recent_logs(limit=limit)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

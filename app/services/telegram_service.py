@@ -136,6 +136,8 @@ class TelegramService:
         app.add_handler(CommandHandler("stats", guard(lambda u, c: self._cmd_stats(u, c, agent))))
         app.add_handler(CommandHandler("companies", guard(lambda u, c: self._cmd_companies(u, c, agent))))
         app.add_handler(CommandHandler("skillgaps", guard(lambda u, c: self._cmd_skillgaps(u, c, agent))))
+        app.add_handler(CommandHandler("credits", guard(self._cmd_credits)))
+        app.add_handler(CommandHandler("models", guard(self._cmd_credits)))
 
         return app
 
@@ -166,7 +168,8 @@ class TelegramService:
             "/newjobs — jobs in last 1 hour\n"
             "/stats — application statistics\n"
             "/companies — top hiring companies\n"
-            "/skillgaps — your skill gaps\n",
+            "/skillgaps — your skill gaps\n"
+            "/credits — AI model credit & token audit\n",
             parse_mode=ParseMode.MARKDOWN,
         )
 
@@ -261,6 +264,11 @@ class TelegramService:
             lines.append("No gaps found yet — run a discovery cycle first.")
 
         await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
+
+    async def _cmd_credits(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        from app.services.model_audit import model_audit
+        summary_text = model_audit.format_telegram_summary()
+        await update.message.reply_text(summary_text, parse_mode=ParseMode.MARKDOWN)
 
     # ── Formatting ────────────────────────────────────────────────────────
 

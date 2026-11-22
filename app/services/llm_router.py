@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Optional, Callable
 
 from app.core.logging import logger
+from app.services.model_audit import model_audit
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -38,7 +40,11 @@ class LLMResponse:
     model: str
     success: bool = True
     error: Optional[str] = None
-    tokens_used: Optional[int] = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    tokens_used: int = 0
+    latency_ms: float = 0.0
+    cost_usd: float = 0.0
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -54,6 +60,7 @@ async def _call_gemini(prompt: str, system: str) -> LLMResponse:
     if not api_key:
         raise ValueError("GEMINI_API_KEY not set in .env")
 
+    start_time = time.perf_counter()
     genai.configure(api_key=api_key)
     model = genai.GenerativeModel(
         model_name="gemini-2.0-flash",
@@ -62,8 +69,37 @@ async def _call_gemini(prompt: str, system: str) -> LLMResponse:
     response = await asyncio.to_thread(
         model.generate_content, prompt
     )
+    latency_ms = (time.perf_counter() - start_time) * 1000.0
     text = response.text.strip()
-    return LLMResponse(text=text, provider="gemini", model="gemini-2.0-flash")
+
+    # Extract tokens from usage metadata or approximate accurately
+    prompt_tokens = 0
+    completion_tokens = 0
+    total_tokens = 0
+    usage_meta = getattr(response, "usage_metadata", None)
+    if usage_meta:
+        prompt_tokens = getattr(usage_meta, "prompt_token_count", 0) or 0
+        completion_tokens = getattr(usage_meta, "candidates_token_count", 0) or 0
+        total_tokens = getattr(usage_meta, "total_token_count", 0) or (prompt_tokens + completion_tokens)
+    else:
+        # Fallback approximation (4 chars ~ 1 token)
+        prompt_tokens = max(1, (len(prompt) + len(system)) // 4)
+        completion_tokens = max(1, len(text) // 4)
+        total_tokens = prompt_tokens + completion_tokens
+
+    cost_usd = model_audit.estimate_cost("gemini", prompt_tokens, completion_tokens)
+
+    return LLMResponse(
+        text=text,
+        provider="gemini",
+        model="gemini-2.0-flash",
+        success=True,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        tokens_used=total_tokens,
+        latency_ms=round(latency_ms, 2),
+        cost_usd=cost_usd,
+    )
 
 
 async def _call_groq(prompt: str, system: str) -> LLMResponse:
@@ -75,6 +111,7 @@ async def _call_groq(prompt: str, system: str) -> LLMResponse:
     if not api_key:
         raise ValueError("GROQ_API_KEY not set in .env")
 
+    start_time = time.perf_counter()
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -92,15 +129,26 @@ async def _call_groq(prompt: str, system: str) -> LLMResponse:
                 "temperature": 0.2,
             },
         )
+        latency_ms = (time.perf_counter() - start_time) * 1000.0
         resp.raise_for_status()
         data = resp.json()
         text = data["choices"][0]["message"]["content"].strip()
-        tokens = data.get("usage", {}).get("total_tokens")
+        usage = data.get("usage", {})
+        prompt_tokens = usage.get("prompt_tokens", 0)
+        completion_tokens = usage.get("completion_tokens", 0)
+        total_tokens = usage.get("total_tokens", prompt_tokens + completion_tokens)
+        cost_usd = model_audit.estimate_cost("groq", prompt_tokens, completion_tokens)
+
         return LLMResponse(
             text=text,
             provider="groq",
             model="llama-3.1-8b-instant",
-            tokens_used=tokens,
+            success=True,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            tokens_used=total_tokens,
+            latency_ms=round(latency_ms, 2),
+            cost_usd=cost_usd,
         )
 
 
@@ -159,10 +207,22 @@ class LLMRouter:
                 logger.debug(f"[LLMRouter] Trying {provider_name} for task={task}")
                 response = await caller(prompt, system)
                 logger.success(f"[LLMRouter] {provider_name} succeeded for task={task}")
+                
+                # Audit log successful call
+                model_audit.record_call(
+                    task=task,
+                    provider=response.provider,
+                    model=response.model,
+                    prompt_tokens=response.prompt_tokens,
+                    completion_tokens=response.completion_tokens,
+                    latency_ms=response.latency_ms,
+                    success=True,
+                )
                 return response
 
             except Exception as e:
-                if self._is_quota_error(e):
+                is_quota = self._is_quota_error(e)
+                if is_quota:
                     logger.warning(
                         f"[LLMRouter] {provider_name} quota exhausted for task={task}: {e}. "
                         f"Trying next provider..."
@@ -173,12 +233,36 @@ class LLMRouter:
                     logger.warning(
                         f"[LLMRouter] {provider_name} error for task={task}: {e}. Trying next..."
                     )
+                
+                # Audit log failed attempt
+                model_name = "gemini-2.0-flash" if provider_name == "gemini" else "llama-3.1-8b-instant"
+                model_audit.record_call(
+                    task=task,
+                    provider=provider_name,
+                    model=model_name,
+                    prompt_tokens=max(1, len(prompt) // 4),
+                    completion_tokens=0,
+                    latency_ms=0.0,
+                    success=False,
+                    error=str(e),
+                )
 
         # Both LLMs exhausted — fall back to rule-based (existing bot logic)
         fallback_text = rule_based_fallback or "I'm unable to process this right now. Please try again later."
         logger.warning(
             f"[LLMRouter] Gemini + Groq both exhausted for task={task}. Using rule-based fallback."
         )
+
+        model_audit.record_call(
+            task=task,
+            provider="rule_based",
+            model="none",
+            prompt_tokens=0,
+            completion_tokens=0,
+            latency_ms=0.0,
+            success=True,
+        )
+
         return LLMResponse(
             text=fallback_text,
             provider="rule_based",

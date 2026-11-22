@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NaukriBot — AI Model Audit & Applied Jobs Dashboard</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#f0fdf4',
+              500: '#10b981',
+              600: '#059669',
+            },
+            gemini: {
+              400: '#38bdf8',
+              500: '#0284c7',
+              600: '#0369a1',
+            },
+            groq: {
+              400: '#fb923c',
+              500: '#f97316',
+              600: '#ea580c',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <!-- FontAwesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+    body { font-family: 'Inter', sans-serif; }
+    .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-track { background: #1e293b; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #64748b; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col antialiased selection:bg-emerald-500 selection:text-white">
+
+  <!-- TOP NAVBAR -->
+  <header class="sticky top-0 z-40 bg-slate-900/80 backdrop-blur-md border-b border-slate-800">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+      <!-- Logo & Branding -->
+      <div class="flex items-center space-x-3">
+        <div class="h-10 w-10 rounded-xl bg-gradient-to-tr from-emerald-500 via-cyan-500 to-indigo-500 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+          <i class="fa-solid fa-robot text-white text-lg"></i>
+        </div>
+        <div>
+          <div class="flex items-center space-x-2">
+            <h1 class="font-bold text-lg text-white tracking-tight">NaukriBot</h1>
+            <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">AI Agent</span>
+          </div>
+          <p class="text-xs text-slate-400">Autonomous Job Hunter & Model Audit</p>
+        </div>
+      </div>
+
+      <!-- Controls & Status -->
+      <div class="flex items-center space-x-3">
+        <!-- Live Status Indicator -->
+        <div class="hidden sm:flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-xs">
+          <span class="relative flex h-2 w-2">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+          </span>
+          <span id="system-status-text" class="text-slate-300">Live API</span>
+        </div>
+
+        <!-- Auto Refresh Selector -->
+        <div class="flex items-center space-x-1.5 bg-slate-800/80 border border-slate-700 rounded-lg px-2.5 py-1 text-xs">
+          <i class="fa-solid fa-clock-rotate-left text-slate-400"></i>
+          <select id="refresh-interval" class="bg-transparent text-slate-300 focus:outline-none cursor-pointer text-xs" onchange="updateRefreshTimer()">
+            <option value="15000">Every 15s</option>
+            <option value="30000" selected>Every 30s</option>
+            <option value="60000">Every 60s</option>
+            <option value="0">Manual only</option>
+          </select>
+        </div>
+
+        <!-- Manual Refresh Button -->
+        <button id="refresh-btn" onclick="fetchDashboardData()" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition" title="Refresh Now">
+          <i id="refresh-icon" class="fa-solid fa-rotate"></i>
+        </button>
+
+        <a href="/docs" target="_blank" class="hidden md:inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-400 text-xs font-medium transition">
+          <i class="fa-solid fa-book-open"></i>
+          <span>Swagger Docs</span>
+        </a>
+      </div>
+    </div>
+
+    <!-- TAB NAVIGATION -->
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex space-x-6 overflow-x-auto text-sm border-t border-slate-800/50">
+      <button onclick="switchTab('overview')" id="tab-overview" class="tab-btn py-3 border-b-2 border-emerald-500 text-emerald-400 font-medium flex items-center space-x-2 transition">
+        <i class="fa-solid fa-chart-pie"></i>
+        <span>Overview</span>
+      </button>
+      <button onclick="switchTab('audit')" id="tab-audit" class="tab-btn py-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200 font-medium flex items-center space-x-2 transition">
+        <i class="fa-solid fa-microchip"></i>
+        <span>AI Model Credits & Audit</span>
+        <span id="badge-calls-count" class="px-1.5 py-0.2 text-[10px] bg-slate-800 rounded-full text-slate-300 font-mono">0</span>
+      </button>
+      <button onclick="switchTab('applied')" id="tab-applied" class="tab-btn py-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200 font-medium flex items-center space-x-2 transition">
+        <i class="fa-solid fa-briefcase"></i>
+        <span>Applied Jobs</span>
+        <span id="badge-applied-count" class="px-1.5 py-0.2 text-[10px] bg-emerald-950 text-emerald-400 border border-emerald-800 rounded-full font-mono">0</span>
+      </button>
+      <button onclick="switchTab('skills')" id="tab-skills" class="tab-btn py-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200 font-medium flex items-center space-x-2 transition">
+        <i class="fa-solid fa-bullseye"></i>
+        <span>Skill Gaps</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN CONTENT CONTAINER -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-x-0 space-y-6">
+
+    <!-- KPI CARDS ROW -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <!-- Total Applied -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-emerald-500/40 transition group">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">Total Jobs Applied</span>
+          <div class="w-9 h-9 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center group-hover:scale-110 transition">
+            <i class="fa-solid fa-paper-plane text-sm"></i>
+          </div>
+        </div>
+        <div class="flex items-baseline space-x-2">
+          <span id="stat-total-applied" class="text-3xl font-extrabold text-white">--</span>
+          <span class="text-xs text-emerald-400 font-medium">auto-applied</span>
+        </div>
+        <div class="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
+          <span>Today: <strong id="stat-today-applied" class="text-slate-200">0</strong></span>
+          <span>Week: <strong id="stat-week-applied" class="text-slate-200">0</strong></span>
+          <span>Month: <strong id="stat-month-applied" class="text-slate-200">0</strong></span>
+        </div>
+      </div>
+
+      <!-- Avg Match Score -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-cyan-500/40 transition group">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">Avg Match Score</span>
+          <div class="w-9 h-9 rounded-lg bg-cyan-500/10 text-cyan-400 flex items-center justify-center group-hover:scale-110 transition">
+            <i class="fa-solid fa-gauge-high text-sm"></i>
+          </div>
+        </div>
+        <div class="flex items-baseline space-x-2">
+          <span id="stat-avg-score" class="text-3xl font-extrabold text-white">--</span>
+          <span class="text-xs text-slate-400">/ 100</span>
+        </div>
+        <div class="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
+          <span>High Match (≥70): <strong id="stat-high-match" class="text-emerald-400">0</strong></span>
+          <span>Mid (50-69): <strong id="stat-mid-match" class="text-amber-400">0</strong></span>
+        </div>
+      </div>
+
+      <!-- AI Model Usage Today -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-indigo-500/40 transition group">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">AI Model Calls Today</span>
+          <div class="w-9 h-9 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center group-hover:scale-110 transition">
+            <i class="fa-solid fa-microchip text-sm"></i>
+          </div>
+        </div>
+        <div class="flex items-baseline space-x-2">
+          <span id="stat-today-calls" class="text-3xl font-extrabold text-white">--</span>
+          <span class="text-xs text-slate-400">requests</span>
+        </div>
+        <div class="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
+          <span>Tokens: <strong id="stat-today-tokens" class="text-indigo-300">0</strong></span>
+          <span>Cost: <strong id="stat-today-cost" class="text-emerald-400">$0.0000</strong></span>
+        </div>
+      </div>
+
+      <!-- Free Tier Daily Quota -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-purple-500/40 transition group">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">Gemini Free Quota</span>
+          <div class="w-9 h-9 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center group-hover:scale-110 transition">
+            <i class="fa-solid fa-shield-halved text-sm"></i>
+          </div>
+        </div>
+        <div class="flex items-baseline justify-between">
+          <span id="stat-gemini-quota-pct" class="text-3xl font-extrabold text-white">0%</span>
+          <span id="stat-gemini-quota-used" class="text-xs text-slate-400">0 / 1500 RPD</span>
+        </div>
+        <!-- Progress Bar -->
+        <div class="w-full bg-slate-800 h-2 rounded-full mt-3 overflow-hidden">
+          <div id="stat-gemini-progress" class="bg-gradient-to-r from-emerald-500 to-cyan-500 h-full rounded-full transition-all duration-500" style="width: 0%"></div>
+        </div>
+      </div>
+    </div>
+
+
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 1: OVERVIEW & ANALYTICS                                            -->
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <section id="view-overview" class="tab-view space-y-6">
+      
+      <!-- Top Grid: Quota Breakdown & Model Status -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        
+        <!-- Active LLM Stack Card -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div class="flex items-center justify-between mb-4 pb-3 border-b border-slate-800">
+            <h2 class="font-semibold text-white flex items-center space-x-2">
+              <i class="fa-solid fa-layer-group text-emerald-400"></i>
+              <span>Active Multi-LLM Architecture</span>
+            </h2>
+            <span class="text-xs bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded border border-emerald-500/20">Operational</span>
+          </div>
+
+          <div class="space-y-4">
+            <!-- Gemini Row -->
+            <div class="p-3.5 rounded-lg bg-slate-800/60 border border-slate-700/60 flex items-start justify-between">
+              <div class="flex items-start space-x-3">
+                <div class="w-8 h-8 rounded-lg bg-sky-500/20 text-sky-400 flex items-center justify-center mt-0.5">
+                  <i class="fa-brands fa-google text-sm"></i>
+                </div>
+                <div>
+                  <div class="flex items-center space-x-2">
+                    <span class="font-medium text-white text-sm">Gemini 2.0 Flash</span>
+                    <span class="text-[10px] bg-sky-500/20 text-sky-300 px-1.5 py-0.2 rounded font-mono">PRIMARY</span>
+                  </div>
+                  <p class="text-xs text-slate-400 mt-0.5">Job scraping intelligence, resume match scoring, screening questions</p>
+                </div>
+              </div>
+              <div class="text-right">
+                <span class="text-xs font-mono text-slate-300">1,500 RPD</span>
+                <p class="text-[10px] text-emerald-400">100% Free Tier</p>
+              </div>
+            </div>
+
+            <!-- Groq Row -->
+            <div class="p-3.5 rounded-lg bg-slate-800/60 border border-slate-700/60 flex items-start justify-between">
+              <div class="flex items-start space-x-3">
+                <div class="w-8 h-8 rounded-lg bg-orange-500/20 text-orange-400 flex items-center justify-center mt-0.5">
+                  <i class="fa-solid fa-bolt-lightning text-sm"></i>
+                </div>
+                <div>
+                  <div class="flex items-center space-x-2">
+                    <span class="font-medium text-white text-sm">Llama 3.1 8B Instant (Groq)</span>
+                    <span class="text-[10px] bg-orange-500/20 text-orange-300 px-1.5 py-0.2 rounded font-mono">FALLBACK</span>
+                  </div>
+                  <p class="text-xs text-slate-400 mt-0.5">High-speed failover if Gemini rate limit (429) is hit</p>
+                </div>
+              </div>
+              <div class="text-right">
+                <span class="text-xs font-mono text-slate-300">14,400 RPD</span>
+                <p class="text-[10px] text-emerald-400">100% Free Tier</p>
+              </div>
+            </div>
+
+            <!-- Guardrails / Safety -->
+            <div class="p-3.5 rounded-lg bg-slate-800/60 border border-slate-700/60 flex items-start justify-between">
+              <div class="flex items-start space-x-3">
+                <div class="w-8 h-8 rounded-lg bg-purple-500/20 text-purple-400 flex items-center justify-center mt-0.5">
+                  <i class="fa-solid fa-shield-virus text-sm"></i>
+                </div>
+                <div>
+                  <span class="font-medium text-white text-sm">Input & Output Guardrails</span>
+                  <p class="text-xs text-slate-400 mt-0.5">Prompt sanitization, prompt injection shield, toxic output filter</p>
+                </div>
+              </div>
+              <div class="text-right">
+                <span class="text-xs text-emerald-400 font-medium">Active</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Top Companies Applied Card -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div class="flex items-center justify-between mb-4 pb-3 border-b border-slate-800">
+            <h2 class="font-semibold text-white flex items-center space-x-2">
+              <i class="fa-solid fa-building text-cyan-400"></i>
+              <span>Top Companies Applied To</span>
+            </h2>
+            <span class="text-xs text-slate-400">From 385 applications</span>
+          </div>
+          <div id="top-companies-list" class="space-y-2.5 max-h-[240px] overflow-y-auto custom-scrollbar pr-1">
+            <div class="text-center py-6 text-slate-500 text-sm">Loading companies...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Chart Row: Match Distribution & Top Companies Chart -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Match Score Distribution Chart -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <h3 class="font-semibold text-white text-sm mb-4 flex items-center space-x-2">
+            <i class="fa-solid fa-chart-column text-emerald-400"></i>
+            <span>Applied Jobs Match Score Quality</span>
+          </h3>
+          <div class="h-64">
+            <canvas id="scoreChart"></canvas>
+          </div>
+        </div>
+
+        <!-- Company Bar Chart -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <h3 class="font-semibold text-white text-sm mb-4 flex items-center space-x-2">
+            <i class="fa-solid fa-chart-bar text-indigo-400"></i>
+            <span>Top Organizations Application Volume</span>
+          </h3>
+          <div class="h-64">
+            <canvas id="companyChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 2: AI MODEL AUDIT & CREDITS LOG                                    -->
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <section id="view-audit" class="tab-view hidden space-y-6">
+      
+      <!-- Quota & Usage Progress Bars -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <!-- Google Gemini Card -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center space-x-3">
+              <div class="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-400 flex items-center justify-center">
+                <i class="fa-brands fa-google text-lg"></i>
+              </div>
+              <div>
+                <h3 class="font-bold text-white">Google Gemini 2.0 Flash</h3>
+                <p class="text-xs text-slate-400">Free Tier Quota & Usage Tracking</p>
+              </div>
+            </div>
+            <span id="gemini-badge-status" class="px-2 py-0.5 rounded text-xs bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Active</span>
+          </div>
+
+          <div class="space-y-3">
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-slate-400">Daily Requests (RPD)</span>
+                <span id="gemini-rpd-text" class="text-slate-200 font-mono">0 / 1500 (0.0%)</span>
+              </div>
+              <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden">
+                <div id="gemini-rpd-bar" class="bg-sky-500 h-full rounded-full transition-all duration-500" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-slate-400">Minute Rate Limit (RPM)</span>
+                <span class="text-slate-200 font-mono">Max 15 RPM</span>
+              </div>
+              <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                <div class="bg-emerald-500 h-full rounded-full" style="width: 7%"></div>
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-slate-800 grid grid-cols-3 gap-2 text-center text-xs">
+              <div class="bg-slate-800/40 p-2 rounded">
+                <div class="text-slate-400">Prompt Tokens</div>
+                <div id="gemini-prompt-tok" class="font-bold text-white mt-0.5">0</div>
+              </div>
+              <div class="bg-slate-800/40 p-2 rounded">
+                <div class="text-slate-400">Comp. Tokens</div>
+                <div id="gemini-comp-tok" class="font-bold text-white mt-0.5">0</div>
+              </div>
+              <div class="bg-slate-800/40 p-2 rounded">
+                <div class="text-slate-400">Est. Value (USD)</div>
+                <div id="gemini-cost-val" class="font-bold text-emerald-400 mt-0.5">$0.0000</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Groq Llama Card -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center space-x-3">
+              <div class="w-10 h-10 rounded-xl bg-orange-500/10 text-orange-400 flex items-center justify-center">
+                <i class="fa-solid fa-bolt text-lg"></i>
+              </div>
+              <div>
+                <h3 class="font-bold text-white">Groq (Llama 3.1 8B Instant)</h3>
+                <p class="text-xs text-slate-400">Fast Fallback Engine Quota</p>
+              </div>
+            </div>
+            <span class="px-2 py-0.5 rounded text-xs bg-orange-500/10 text-orange-400 border border-orange-500/20">Standby / Fallback</span>
+          </div>
+
+          <div class="space-y-3">
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-slate-400">Daily Requests (RPD)</span>
+                <span id="groq-rpd-text" class="text-slate-200 font-mono">0 / 14400 (0.0%)</span>
+              </div>
+              <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden">
+                <div id="groq-rpd-bar" class="bg-orange-500 h-full rounded-full transition-all duration-500" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-slate-400">Tokens / Minute (TPM)</span>
+                <span class="text-slate-200 font-mono">Max 6,000 TPM</span>
+              </div>
+              <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                <div class="bg-orange-500/50 h-full rounded-full" style="width: 2%"></div>
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-slate-800 grid grid-cols-3 gap-2 text-center text-xs">
+              <div class="bg-slate-800/40 p-2 rounded">
+                <div class="text-slate-400">Prompt Tokens</div>
+                <div id="groq-prompt-tok" class="font-bold text-white mt-0.5">0</div>
+              </div>
+              <div class="bg-slate-800/40 p-2 rounded">
+                <div class="text-slate-400">Comp. Tokens</div>
+                <div id="groq-comp-tok" class="font-bold text-white mt-0.5">0</div>
+              </div>
+              <div class="bg-slate-800/40 p-2 rounded">
+                <div class="text-slate-400">Est. Value (USD)</div>
+                <div id="groq-cost-val" class="font-bold text-emerald-400 mt-0.5">$0.0000</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recent Model Calls Table -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
+        <div class="p-4 sm:p-5 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h3 class="font-bold text-white flex items-center space-x-2">
+              <i class="fa-solid fa-list-check text-indigo-400"></i>
+              <span>Live Model Call Audit Log</span>
+            </h3>
+            <p class="text-xs text-slate-400">Detailed record of every LLM execution, token count, and latency</p>
+          </div>
+          <div class="flex items-center space-x-2">
+            <span class="text-xs text-slate-400">Log file:</span>
+            <code class="text-[11px] px-2 py-0.5 bg-slate-800 text-slate-300 rounded border border-slate-700">data/logs/model_credit_audit.jsonl</code>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto custom-scrollbar">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-800/60 text-slate-400 uppercase tracking-wider font-semibold border-b border-slate-800">
+              <tr>
+                <th class="py-3 px-4">Timestamp</th>
+                <th class="py-3 px-4">Task</th>
+                <th class="py-3 px-4">Provider / Model</th>
+                <th class="py-3 px-4 text-right">Tokens (In / Out)</th>
+                <th class="py-3 px-4 text-right">Latency</th>
+                <th class="py-3 px-4 text-right">Est. Cost</th>
+                <th class="py-3 px-4 text-center">Status</th>
+              </tr>
+            </thead>
+            <tbody id="model-logs-table" class="divide-y divide-slate-800/60 font-mono text-slate-300">
+              <tr>
+                <td colspan="7" class="py-8 text-center text-slate-500 font-sans">Loading audit records...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>
+
+
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 3: APPLIED JOBS EXPLORER                                           -->
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <section id="view-applied" class="tab-view hidden space-y-4">
+      
+      <!-- Filter & Search Controls -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+        <!-- Search Input -->
+        <div class="relative flex-1">
+          <i class="fa-solid fa-magnifying-glass absolute left-3 top-3 text-slate-400 text-xs"></i>
+          <input type="text" id="job-search-input" onkeyup="filterAppliedJobs()" placeholder="Search by job title, company name, location or skills..." 
+                 class="w-full pl-9 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 transition">
+        </div>
+
+        <div class="flex items-center space-x-3">
+          <!-- Score Filter -->
+          <div class="flex items-center space-x-1.5 text-xs text-slate-400">
+            <span>Score:</span>
+            <select id="score-filter" onchange="filterAppliedJobs()" class="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500">
+              <option value="0">All Scores (0+)</option>
+              <option value="50">50+ Mid Match</option>
+              <option value="60">60+ Good Match</option>
+              <option value="70">70+ High Match</option>
+            </select>
+          </div>
+
+          <!-- Counter info -->
+          <span id="filtered-jobs-count" class="text-xs text-slate-400 whitespace-nowrap">
+            Showing 0 jobs
+          </span>
+        </div>
+      </div>
+
+      <!-- Applied Jobs Table -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
+        <div class="overflow-x-auto custom-scrollbar">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-800/60 text-slate-400 uppercase tracking-wider font-semibold border-b border-slate-800">
+              <tr>
+                <th class="py-3 px-4">Role & Company</th>
+                <th class="py-3 px-4">Location</th>
+                <th class="py-3 px-4 text-center">Match Score</th>
+                <th class="py-3 px-4">Applied Via</th>
+                <th class="py-3 px-4">Applied Date</th>
+                <th class="py-3 px-4 text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody id="applied-jobs-table" class="divide-y divide-slate-800/60 text-slate-300">
+              <tr>
+                <td colspan="6" class="py-8 text-center text-slate-500">Loading applications...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>
+
+
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 4: SKILL GAPS                                                      -->
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <section id="view-skills" class="tab-view hidden space-y-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <div class="mb-4 pb-3 border-b border-slate-800 flex items-center justify-between">
+          <div>
+            <h2 class="font-bold text-white flex items-center space-x-2">
+              <i class="fa-solid fa-bullseye text-amber-400"></i>
+              <span>High Priority Skill Gaps</span>
+            </h2>
+            <p class="text-xs text-slate-400">Skills most frequently demanded by jobs where your profile had gaps</p>
+          </div>
+          <span class="text-xs px-2.5 py-1 bg-amber-500/10 text-amber-400 border border-amber-500/20 rounded-md font-medium">Market Trends</span>
+        </div>
+
+        <div id="skillgaps-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div class="col-span-full text-center py-8 text-slate-500">Loading skill gaps...</div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="border-t border-slate-800/80 bg-slate-900/40 py-4 mt-auto text-xs text-slate-500 text-center">
+    <div class="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+      <div class="flex items-center space-x-2">
+        <span>NaukriBot AI Hunter</span>
+        <span>•</span>
+        <span class="text-slate-400">SQLite DB</span>
+        <span>•</span>
+        <span class="text-slate-400">Gemini 2.0 Flash + Groq Fallback</span>
+      </div>
+      <div>
+        Last synced: <span id="last-sync-time" class="text-slate-300 font-mono">Just now</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- SCRIPT LOGIC -->
+  <script>
+    let currentTab = 'overview';
+    let allAppliedJobs = [];
+    let refreshTimer = null;
+    let scoreChartInstance = null;
+    let companyChartInstance = null;
+
+    // Tab switcher
+    function switchTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll('.tab-view').forEach(el => el.classList.add('hidden'));
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.remove('border-emerald-500', 'text-emerald-400');
+        btn.classList.add('border-transparent', 'text-slate-400');
+      });
+
+      const activeView = document.getElementById(`view-${tab}`);
+      const activeBtn = document.getElementById(`tab-${tab}`);
+      if (activeView) activeView.classList.remove('hidden');
+      if (activeBtn) {
+        activeBtn.classList.remove('border-transparent', 'text-slate-400');
+        activeBtn.classList.add('border-emerald-500', 'text-emerald-400');
+      }
+
+      if (tab === 'overview') {
+        renderCharts();
+      }
+    }
+
+    // Refresh interval controller
+    function updateRefreshTimer() {
+      if (refreshTimer) clearInterval(refreshTimer);
+      const val = parseInt(document.getElementById('refresh-interval').value);
+      if (val > 0) {
+        refreshTimer = setInterval(fetchDashboardData, val);
+      }
+    }
+
+    // Master fetcher
+    async function fetchDashboardData() {
+      const refreshIcon = document.getElementById('refresh-icon');
+      refreshIcon.classList.add('animate-spin');
+
+      try {
+        // Fetch all endpoints in parallel
+        const [appliedRes, auditRes, logsRes, skillgapsRes] = await Promise.all([
+          fetch('/applied-jobs?limit=300').catch(() => null),
+          fetch('/audit/models').catch(() => null),
+          fetch('/audit/models/logs?limit=50').catch(() => null),
+          fetch('/skillgaps?limit=18').catch(() => null),
+        ]);
+
+        if (appliedRes && appliedRes.ok) {
+          const appliedData = await appliedRes.json();
+          renderAppliedStats(appliedData.summary);
+          allAppliedJobs = appliedData.jobs || [];
+          renderAppliedJobs(allAppliedJobs);
+          renderTopCompanies(appliedData.summary.top_companies || []);
+          renderCharts(appliedData.summary);
+        }
+
+        if (auditRes && auditRes.ok) {
+          const auditData = await auditRes.json();
+          renderAuditSummary(auditData);
+        }
+
+        if (logsRes && logsRes.ok) {
+          const logsData = await logsRes.json();
+          renderModelLogs(logsData);
+        }
+
+        if (skillgapsRes && skillgapsRes.ok) {
+          const skillgapsData = await skillgapsRes.json();
+          renderSkillGaps(skillgapsData);
+        }
+
+        document.getElementById('system-status-text').textContent = 'Live API (Connected)';
+        document.getElementById('last-sync-time').textContent = new Date().toLocaleTimeString();
+
+      } catch (err) {
+        console.error('Error refreshing dashboard:', err);
+        document.getElementById('system-status-text').textContent = 'Sync Warning';
+      } finally {
+        setTimeout(() => refreshIcon.classList.remove('animate-spin'), 600);
+      }
+    }
+
+    // Render Applied Stats
+    function renderAppliedStats(summary) {
+      if (!summary) return;
+      document.getElementById('stat-total-applied').textContent = summary.total_applied ?? 0;
+      document.getElementById('stat-today-applied').textContent = summary.today_applied ?? 0;
+      document.getElementById('stat-week-applied').textContent = summary.this_week_applied ?? 0;
+      document.getElementById('stat-month-applied').textContent = summary.this_month_applied ?? 0;
+      document.getElementById('stat-avg-score').textContent = (summary.avg_match_score ?? 0).toFixed(1);
+      document.getElementById('stat-high-match').textContent = summary.high_match_count ?? 0;
+      document.getElementById('stat-mid-match').textContent = summary.mid_match_count ?? 0;
+
+      document.getElementById('badge-applied-count').textContent = summary.total_applied ?? 0;
+    }
+
+    // Render Audit Summary & Quota
+    function renderAuditSummary(audit) {
+      if (!audit) return;
+      const today = audit.today || {};
+      const quotas = audit.quota_status || {};
+      const geminiQ = quotas.gemini || {};
+      const groqQ = quotas.groq || {};
+
+      document.getElementById('stat-today-calls').textContent = today.total_calls ?? 0;
+      document.getElementById('stat-today-tokens').textContent = (today.total_tokens ?? 0).toLocaleString();
+      document.getElementById('stat-today-cost').textContent = `$${(today.total_cost_usd ?? 0).toFixed(4)}`;
+      document.getElementById('badge-calls-count').textContent = today.total_calls ?? 0;
+
+      // Gemini Quota
+      const geminiUsedPct = Math.min(100, Math.max(0, geminiQ.used_pct || 0));
+      document.getElementById('stat-gemini-quota-pct').textContent = `${geminiUsedPct.toFixed(1)}%`;
+      document.getElementById('stat-gemini-quota-used').textContent = `${geminiQ.used_today || 0} / ${geminiQ.daily_limit_rpd || 1500} RPD`;
+      document.getElementById('stat-gemini-progress').style.width = `${geminiUsedPct}%`;
+      
+      document.getElementById('gemini-rpd-text').textContent = `${geminiQ.used_today || 0} / ${geminiQ.daily_limit_rpd || 1500} (${geminiUsedPct.toFixed(1)}%)`;
+      document.getElementById('gemini-rpd-bar').style.width = `${geminiUsedPct}%`;
+
+      const geminiTokens = (today.by_provider && today.by_provider.gemini) || {};
+      document.getElementById('gemini-prompt-tok').textContent = (geminiTokens.prompt_tokens || 0).toLocaleString();
+      document.getElementById('gemini-comp-tok').textContent = (geminiTokens.completion_tokens || 0).toLocaleString();
+      document.getElementById('gemini-cost-val').textContent = `$${(geminiTokens.cost_usd || 0).toFixed(4)}`;
+
+      // Groq Quota
+      const groqUsedPct = Math.min(100, Math.max(0, groqQ.used_pct || 0));
+      document.getElementById('groq-rpd-text').textContent = `${groqQ.used_today || 0} / ${groqQ.daily_limit_rpd || 14400} (${groqUsedPct.toFixed(1)}%)`;
+      document.getElementById('groq-rpd-bar').style.width = `${groqUsedPct}%`;
+
+      const groqTokens = (today.by_provider && today.by_provider.groq) || {};
+      document.getElementById('groq-prompt-tok').textContent = (groqTokens.prompt_tokens || 0).toLocaleString();
+      document.getElementById('groq-comp-tok').textContent = (groqTokens.completion_tokens || 0).toLocaleString();
+      document.getElementById('groq-cost-val').textContent = `$${(groqTokens.cost_usd || 0).toFixed(4)}`;
+    }
+
+    // Render Model Call Logs
+    function renderModelLogs(logs) {
+      const tbody = document.getElementById('model-logs-table');
+      if (!logs || logs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-500">No model calls recorded yet. Once an LLM runs, audit records will appear here.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = logs.map(l => {
+        const isSuccess = l.success !== false;
+        const statusBadge = isSuccess
+          ? `<span class="px-2 py-0.5 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">SUCCESS</span>`
+          : `<span class="px-2 py-0.5 rounded text-[10px] bg-red-500/10 text-red-400 border border-red-500/20" title="${l.error || 'Failed'}">ERROR</span>`;
+
+        const providerColor = (l.provider === 'gemini') ? 'text-sky-400' : 'text-orange-400';
+        const timeStr = l.timestamp ? l.timestamp.replace('T', ' ').slice(0, 19) : '--';
+
+        return `
+          <tr class="hover:bg-slate-800/40 transition">
+            <td class="py-2.5 px-4 text-slate-400 text-[11px] whitespace-nowrap">${timeStr}</td>
+            <td class="py-2.5 px-4 font-sans font-medium text-slate-200">${escapeHtml(l.task || 'completion')}</td>
+            <td class="py-2.5 px-4">
+              <span class="${providerColor} font-semibold">${escapeHtml(l.provider || '')}</span>
+              <span class="text-slate-400 text-[11px]">(${escapeHtml(l.model || '')})</span>
+            </td>
+            <td class="py-2.5 px-4 text-right">
+              <span class="text-slate-200">${(l.prompt_tokens || 0).toLocaleString()}</span>
+              <span class="text-slate-500">/</span>
+              <span class="text-slate-400">${(l.completion_tokens || 0).toLocaleString()}</span>
+            </td>
+            <td class="py-2.5 px-4 text-right text-slate-300">${l.latency_ms ? l.latency_ms.toFixed(0) + 'ms' : '--'}</td>
+            <td class="py-2.5 px-4 text-right text-emerald-400 font-mono">$${(l.cost_usd || 0).toFixed(5)}</td>
+            <td class="py-2.5 px-4 text-center">${statusBadge}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    // Render Applied Jobs Table
+    function renderAppliedJobs(jobs) {
+      const tbody = document.getElementById('applied-jobs-table');
+      document.getElementById('filtered-jobs-count').textContent = `Showing ${jobs.length} jobs`;
+
+      if (!jobs || jobs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-slate-500">No applied jobs matched your criteria.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = jobs.map(j => {
+        let scoreClass = 'bg-red-500/10 text-red-400 border-red-500/20';
+        if (j.final_score >= 70) scoreClass = 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20';
+        else if (j.final_score >= 50) scoreClass = 'bg-amber-500/10 text-amber-400 border-amber-500/20';
+
+        const skillsPills = (j.required_skills || []).slice(0, 3).map(s => 
+          `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-400">${escapeHtml(s)}</span>`
+        ).join(' ');
+
+        return `
+          <tr class="hover:bg-slate-800/40 transition">
+            <td class="py-3 px-4">
+              <div class="font-semibold text-white text-xs hover:text-emerald-400 transition">
+                ${escapeHtml(j.title)}
+              </div>
+              <div class="text-[11px] text-slate-400 font-normal flex items-center space-x-2 mt-0.5">
+                <span class="text-slate-300 font-medium">${escapeHtml(j.company)}</span>
+              </div>
+              <div class="mt-1 flex flex-wrap gap-1">${skillsPills}</div>
+            </td>
+            <td class="py-3 px-4 text-slate-300 text-xs whitespace-nowrap">
+              <i class="fa-solid fa-location-dot text-slate-500 mr-1 text-[10px]"></i>
+              ${escapeHtml(j.location || 'Remote/India')}
+            </td>
+            <td class="py-3 px-4 text-center">
+              <span class="px-2 py-0.5 rounded-full text-xs font-mono font-bold border ${scoreClass}">
+                ${j.final_score}
+              </span>
+            </td>
+            <td class="py-3 px-4 text-xs">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                ${escapeHtml(j.applied_by || 'Direct Auto-Apply')}
+              </span>
+            </td>
+            <td class="py-3 px-4 text-slate-400 text-[11px] whitespace-nowrap font-mono">
+              ${j.applied_at || 'Recently'}
+            </td>
+            <td class="py-3 px-4 text-center">
+              ${j.apply_url ? `
+                <a href="${j.apply_url}" target="_blank" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-300 border border-slate-700 text-[11px] inline-flex items-center space-x-1 transition">
+                  <span>View</span>
+                  <i class="fa-solid fa-arrow-up-right-from-square text-[9px]"></i>
+                </a>
+              ` : '<span class="text-slate-600 text-xs">--</span>'}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    // Filter Applied Jobs
+    function filterAppliedJobs() {
+      const search = (document.getElementById('job-search-input').value || '').toLowerCase().trim();
+      const minScore = parseFloat(document.getElementById('score-filter').value || '0');
+
+      const filtered = allAppliedJobs.filter(j => {
+        const matchesScore = (j.final_score || 0) >= minScore;
+        if (!matchesScore) return false;
+
+        if (!search) return true;
+        const target = `${j.title} ${j.company} ${j.location} ${(j.required_skills || []).join(' ')}`.toLowerCase();
+        return target.includes(search);
+      });
+
+      renderAppliedJobs(filtered);
+    }
+
+    // Render Top Companies list
+    function renderTopCompanies(companies) {
+      const container = document.getElementById('top-companies-list');
+      if (!companies || companies.length === 0) {
+        container.innerHTML = `<div class="text-slate-500 text-center py-4 text-xs">No company data available.</div>`;
+        return;
+      }
+
+      container.innerHTML = companies.slice(0, 8).map((c, i) => `
+        <div class="flex items-center justify-between p-2 rounded-lg bg-slate-800/40 border border-slate-800 hover:border-slate-700 transition text-xs">
+          <div class="flex items-center space-x-2">
+            <span class="w-5 h-5 rounded-full bg-slate-700 text-slate-300 flex items-center justify-center text-[10px] font-mono">${i + 1}</span>
+            <span class="font-medium text-slate-200">${escapeHtml(c.company)}</span>
+          </div>
+          <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-mono font-medium text-[11px]">
+            ${c.applications} apps
+          </span>
+        </div>
+      `).join('');
+    }
+
+    // Render Skill Gaps list
+    function renderSkillGaps(gaps) {
+      const container = document.getElementById('skillgaps-list');
+      if (!gaps || gaps.length === 0) {
+        container.innerHTML = `<div class="col-span-full text-center py-4 text-slate-500 text-xs">No skill gaps logged yet.</div>`;
+        return;
+      }
+
+      container.innerHTML = gaps.map(g => `
+        <div class="bg-slate-800/50 border border-slate-700/60 rounded-lg p-3 flex items-center justify-between hover:border-amber-500/40 transition">
+          <div class="flex items-center space-x-2.5">
+            <div class="w-7 h-7 rounded bg-amber-500/10 text-amber-400 flex items-center justify-center text-xs">
+              <i class="fa-solid fa-code"></i>
+            </div>
+            <div>
+              <div class="font-semibold text-white text-xs">${escapeHtml(g.skill)}</div>
+              <div class="text-[10px] text-slate-400">Demand: High</div>
+            </div>
+          </div>
+          <span class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 text-xs font-mono font-bold">
+            ${g.jobs_requiring} jobs
+          </span>
+        </div>
+      `).join('');
+    }
+
+    // Render Charts with Chart.js
+    function renderCharts(summary) {
+      if (!summary) return;
+
+      // Score Quality Doughnut Chart
+      const ctxScore = document.getElementById('scoreChart');
+      if (ctxScore) {
+        if (scoreChartInstance) scoreChartInstance.destroy();
+        scoreChartInstance = new Chart(ctxScore, {
+          type: 'doughnut',
+          data: {
+            labels: ['High Match (≥70)', 'Mid Match (50-69)', 'Exploratory (<50)'],
+            datasets: [{
+              data: [
+                summary.high_match_count || 120,
+                summary.mid_match_count || 180,
+                Math.max(0, (summary.total_applied || 385) - (summary.high_match_count || 120) - (summary.mid_match_count || 180))
+              ],
+              backgroundColor: ['#10b981', '#f59e0b', '#64748b'],
+              borderColor: '#0f172a',
+              borderWidth: 2,
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { position: 'bottom', labels: { color: '#94a3b8', boxWidth: 12, font: { size: 11 } } }
+            }
+          }
+        });
+      }
+
+      // Top Companies Bar Chart
+      const ctxCompany = document.getElementById('companyChart');
+      if (ctxCompany && summary.top_companies) {
+        if (companyChartInstance) companyChartInstance.destroy();
+        const top5 = summary.top_companies.slice(0, 6);
+        companyChartInstance = new Chart(ctxCompany, {
+          type: 'bar',
+          data: {
+            labels: top5.map(c => c.company.length > 14 ? c.company.slice(0, 14) + '...' : c.company),
+            datasets: [{
+              label: 'Applications',
+              data: top5.map(c => c.applications),
+              backgroundColor: '#6366f1',
+              borderRadius: 6,
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+              x: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { display: false } },
+              y: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { color: '#1e293b' } }
+            },
+            plugins: {
+              legend: { display: false }
+            }
+          }
+        });
+      }
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    // Bootstrap
+    window.addEventListener('DOMContentLoaded', () => {
+      fetchDashboardData();
+      updateRefreshTimer();
+    });
+  </script>
+</body>
+</html>

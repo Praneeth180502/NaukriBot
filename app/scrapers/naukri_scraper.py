@@ -430,6 +430,69 @@ class NaukriScraper:
             except Exception:
                 pass
 
+    async def _dismiss_chatbot_overlay(self, page) -> bool:
+        """
+        Hide the Naukri chatbot overlay that intercepts pointer events.
+        The chatbot container (._chatBotContainer / .chatbot_Nav) sits on top of
+        the notification bell and causes ElementHandle.click() to timeout.
+        Returns True if the overlay was removed / hidden.
+        """
+        chatbot_selectors = [
+            "._chatBotContainer",
+            "[id*='ChatbotContainer' i]",
+            "[class*='chatBotContainer' i]",
+            "[class*='chatbot_Nav' i]",
+            ".chatbot_Nav",
+            "[id*='Navbar'][class*='chatbot' i]",
+        ]
+
+        # Try clicking the chatbot's own close/minimize button first (graceful)
+        chatbot_close_selectors = [
+            "._chatBotContainer button[aria-label*='close' i]",
+            "._chatBotContainer button[aria-label*='minimize' i]",
+            "._chatBotContainer .close",
+            ".chatbot_Nav button",
+            "[class*='chatBotContainer' i] button",
+        ]
+        for sel in chatbot_close_selectors:
+            try:
+                el = await page.query_selector(sel)
+                if el and await el.is_visible():
+                    await el.click(force=True)
+                    await asyncio.sleep(0.8)
+                    logger.debug(f"Chatbot overlay closed via button: {sel}")
+                    return True
+            except Exception:
+                continue
+
+        # Force-hide via JS (removes pointer-event interception instantly)
+        hidden = False
+        for sel in chatbot_selectors:
+            try:
+                result = await page.evaluate(
+                    """(selector) => {
+                        const el = document.querySelector(selector);
+                        if (el) {
+                            el.style.display = 'none';
+                            el.style.visibility = 'hidden';
+                            el.style.pointerEvents = 'none';
+                            el.style.zIndex = '-1';
+                            return true;
+                        }
+                        return false;
+                    }""",
+                    sel,
+                )
+                if result:
+                    logger.debug(f"Chatbot overlay hidden via JS: {sel}")
+                    hidden = True
+            except Exception:
+                continue
+
+        if hidden:
+            await asyncio.sleep(0.3)
+        return hidden
+
     # ── Profile scraping ──────────────────────────────────────────────────
 
     async def scrape_profile(self) -> NaukriProfileData:
@@ -648,11 +711,14 @@ class NaukriScraper:
             )
             logger.debug("Homepage screenshot saved → data/cache/notif_homepage.png")
 
-            # ── Step 1: Click notification bell ──────────────────────────
+            # ── Step 1: Dismiss any chatbot overlay, then click notification bell ──
+            # The Naukri chatbot overlay (._chatBotContainer / .chatbot_Nav) intercepts
+            # pointer events and causes bell.click() to timeout after 30s.
+            await self._dismiss_chatbot_overlay(page)
+
             bell = await self._find_element(page, self._NOTIF_BELL_SELECTORS, "notification bell")
             if not bell:
                 logger.warning("Notification bell not found — trying direct URL fallback")
-                # Some Naukri layouts expose a direct notifications URL
                 await page.goto(
                     "https://www.naukri.com/notifications",
                     wait_until="domcontentloaded",
@@ -660,9 +726,45 @@ class NaukriScraper:
                 )
                 await asyncio.sleep(2)
             else:
-                await bell.click()
+                # Try normal click first; if chatbot overlay still intercepts,
+                # fall back to JS click (bypasses pointer-event blocking entirely).
+                clicked = False
+                try:
+                    await bell.click(timeout=5_000)
+                    clicked = True
+                    logger.debug("Notification bell clicked (normal)")
+                except Exception as e:
+                    logger.warning(
+                        f"Normal bell click blocked ({e}); retrying after overlay removal..."
+                    )
+
+                if not clicked:
+                    # Second attempt: re-dismiss overlay then force-click
+                    await self._dismiss_chatbot_overlay(page)
+                    try:
+                        await bell.click(force=True, timeout=5_000)
+                        clicked = True
+                        logger.debug("Notification bell clicked (force=True)")
+                    except Exception as e:
+                        logger.warning(f"Force click also failed ({e}); trying JS click...")
+
+                if not clicked:
+                    # Last resort: JS click — completely bypasses pointer-event interception
+                    try:
+                        await page.evaluate("(el) => el.click()", bell)
+                        clicked = True
+                        logger.debug("Notification bell clicked (JS evaluate)")
+                    except Exception as e:
+                        logger.warning(f"JS click also failed ({e}); falling back to /notifications URL")
+
+                if not clicked:
+                    await page.goto(
+                        "https://www.naukri.com/notifications",
+                        wait_until="domcontentloaded",
+                        timeout=20_000,
+                    )
+
                 await asyncio.sleep(2)
-                logger.debug("Notification bell clicked")
 
             await page.screenshot(
                 path=str(debug_dir / "notif_panel_open.png"), full_page=False

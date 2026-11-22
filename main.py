@@ -18,11 +18,21 @@ import asyncio
 import sys
 from pathlib import Path
 
+# Ensure project root & venv site-packages are on sys.path
+PROJECT_ROOT = Path(__file__).resolve().parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+for venv_path in [PROJECT_ROOT / "venv", PROJECT_ROOT / ".venv"]:
+    win_sp = venv_path / "Lib" / "site-packages"
+    if win_sp.is_dir() and str(win_sp) not in sys.path:
+        sys.path.insert(0, str(win_sp))
+    for posix_sp in venv_path.glob("lib/python*/site-packages"):
+        if posix_sp.is_dir() and str(posix_sp) not in sys.path:
+            sys.path.insert(0, str(posix_sp))
+
 import typer
 import uvicorn
-
-# Ensure project root is on path
-sys.path.insert(0, str(Path(__file__).parent))
 
 from app.core.config import settings
 from app.core.logging import logger
