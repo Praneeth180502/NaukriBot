@@ -91,6 +91,17 @@ class ApiConfig(BaseModel):
     reload: bool = False
 
 
+class CacheConfig(BaseModel):
+    enabled: bool = True
+    cache_dir: str = "data/cache"
+    db_path: str = "data/cache/cache_store.db"
+    job_description_ttl_seconds: int = 86400
+    embedding_ttl_seconds: int = 604800
+    llm_response_ttl_seconds: int = 86400
+    scraping_ttl_seconds: int = 900
+    prompt_version: str = "v1"
+
+
 class ReputableCompanies(BaseModel):
     tier1: List[str] = []
     tier2: List[str] = []
@@ -143,6 +154,7 @@ class Settings(BaseModel):
     models: ModelsConfig = ModelsConfig()
     database: DatabaseConfig = DatabaseConfig()
     api: ApiConfig = ApiConfig()
+    cache: CacheConfig = CacheConfig()
     reputable_companies: ReputableCompanies = ReputableCompanies()
     llm: LLMConfig = LLMConfig()
     guardrails: GuardrailsConfig = GuardrailsConfig()

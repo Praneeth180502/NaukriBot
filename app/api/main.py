@@ -165,6 +165,23 @@ def get_model_audit_logs(limit: int = 50):
     return model_audit.get_recent_logs(limit=limit)
 
 
+# ── Cache & Performance Monitoring ────────────────────────────────────────────
+
+@app.get("/cache/stats", tags=["Cache"])
+def get_cache_stats():
+    """Return centralized cache hit/miss rates, time saved, and token/embedding savings."""
+    from app.services.cache_manager import cache_manager
+    return cache_manager.get_stats()
+
+
+@app.post("/cache/invalidate", tags=["Cache"])
+def invalidate_cache(namespace: Optional[str] = None, cache_key: Optional[str] = None):
+    """Invalidate cached entries by namespace/key or clear all."""
+    from app.services.cache_manager import cache_manager
+    removed = cache_manager.invalidate(namespace=namespace, cache_key=cache_key)
+    return {"removed": removed, "namespace": namespace, "cache_key": cache_key}
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _job_dict(j: Job) -> dict:

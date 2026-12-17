@@ -75,11 +75,49 @@ class EmbeddingEngine:
     # ── Encoding ──────────────────────────────────────────────────────────
 
     def encode(self, texts: List[str]) -> np.ndarray:
-        self.load()
-        vectors = self._model.encode(texts, convert_to_numpy=True, show_progress_bar=False)
-        # L2 normalise for cosine similarity via inner product
-        faiss.normalize_L2(vectors)
-        return vectors.astype(np.float32)
+        if not texts:
+            return np.empty((0, self._dim), dtype=np.float32)
+
+        from app.services.cache_manager import cache_manager, sha256_text
+
+        model_id = settings.models.embedding_model
+        results: List[Optional[np.ndarray]] = [None] * len(texts)
+        miss_indices: List[int] = []
+        miss_texts: List[str] = []
+        miss_keys: List[str] = []
+
+        for idx, text in enumerate(texts):
+            key = sha256_text(f"{model_id}:{text}")
+            cached = cache_manager.get("embedding", key)
+            if cached is not None:
+                vec = np.frombuffer(cached["value"], dtype=np.float32).copy()
+                if vec.shape[0] == self._dim:
+                    results[idx] = vec
+                    cache_manager.record_embedding_reused(1, latency_ms=5.0)
+                    continue
+            miss_indices.append(idx)
+            miss_texts.append(text)
+            miss_keys.append(key)
+
+        if miss_texts:
+            self.load()
+            vectors = self._model.encode(miss_texts, convert_to_numpy=True, show_progress_bar=False)
+            faiss.normalize_L2(vectors)
+            vectors = vectors.astype(np.float32)
+            ttl = settings.cache.embedding_ttl_seconds
+            for i, orig_idx in enumerate(miss_indices):
+                vec = vectors[i]
+                results[orig_idx] = vec
+                cache_manager.set(
+                    "embedding",
+                    miss_keys[i],
+                    vec.tobytes(),
+                    ttl_seconds=ttl,
+                    content_hash=miss_keys[i],
+                    metadata={"model": model_id},
+                )
+
+        return np.vstack(results).astype(np.float32)
 
     def encode_one(self, text: str) -> np.ndarray:
         return self.encode([text])[0]

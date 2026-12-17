@@ -65,7 +65,7 @@ class ResumeParser:
         "contact": r"^\s*(contact|personal\s+info)\s*$",
         "summary": r"^\s*(professional\s+)?(summary|objective|profile|about\s+me)\s*$",
         "skills": r"^\s*(technical\s+)?(skills?|competencies|expertise)\s*$",
-        "experience": r"^\s*(work\s+)?(experience|history|employment|positions?)\s*$",
+        "experience": r"^\s*((?:work|professional)\s+)?(experience|history|employment|positions?)\s*$",
         "education": r"^\s*(education|academics?|qualification)\s*$",
         "projects": r"^\s*(projects?|portfolio)\s*$",
         "certifications": r"^\s*(certifications?|courses?|training)\s*$",
@@ -73,7 +73,7 @@ class ResumeParser:
 
     EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b")
     PHONE_RE = re.compile(r"[\+]?[(]?[0-9]{3}[)]?[-\s\.]?[0-9]{3}[-\s\.]?[0-9]{4,6}")
-    YEAR_RE = re.compile(r"\b(19|20)\d{2}\b")
+    YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
     def parse(self, resume_path: str) -> ParsedResume:
         path = Path(resume_path)

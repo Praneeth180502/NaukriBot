@@ -127,9 +127,13 @@ class ProfileEngine:
                 for skill in naukri.skills:
                     self._upsert_skill(db, profile.id, skill, source="naukri_profile")
 
-            # Ensure preferred locations fall back to config
+            # Ensure preferred locations & experience fall back to config
             if not profile.preferred_locations:
                 profile.preferred_locations = json.dumps(settings.search.locations)
+            if not profile.total_experience_years or profile.total_experience_years <= 0:
+                cfg_exp = getattr(settings.naukri.chatbot_answers, "total_experience_years", 0.0)
+                if cfg_exp and cfg_exp > 0:
+                    profile.total_experience_years = float(cfg_exp)
 
             profile.updated_at = datetime.utcnow()
             db.flush()

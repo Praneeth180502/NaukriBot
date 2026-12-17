@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    @page {
+      size: A4;
+      margin: 14mm 15mm;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Segoe UI", Arial, Helvetica, sans-serif;
+      font-size: 9.5pt;
+      line-height: 1.38;
+      color: #1a1a1a;
+    }
+
+    .header {
+      text-align: center;
+      margin-bottom: 10px;
+    }
+
+    .header h1 {
+      font-size: 18pt;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      color: #000;
+    }
+
+    .contact {
+      font-size: 8.8pt;
+      color: #333;
+      margin-top: 3px;
+    }
+
+    .headline {
+      font-size: 9.8pt;
+      font-weight: 700;
+      color: #111;
+      margin-top: 4px;
+    }
+
+    h2 {
+      font-size: 10pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      border-bottom: 1.2px solid #222;
+      padding-bottom: 2px;
+      margin-top: 10px;
+      margin-bottom: 5px;
+      color: #000;
+    }
+
+    p {
+      margin-bottom: 4px;
+      text-align: justify;
+    }
+
+    .skill-row {
+      margin-bottom: 2.5px;
+    }
+
+    .skill-cat {
+      font-weight: 700;
+    }
+
+    .exp-item,
+    .proj-item {
+      margin-bottom: 7px;
+    }
+
+    .exp-header {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 9.5pt;
+    }
+
+    .exp-sub {
+      font-style: italic;
+      font-size: 9pt;
+      color: #222;
+      margin-bottom: 2px;
+    }
+
+    .exp-context {
+      font-size: 9pt;
+      margin-bottom: 3px;
+    }
+
+    ul {
+      padding-left: 16px;
+      margin-top: 2px;
+    }
+
+    li {
+      margin-bottom: 2px;
+      text-align: justify;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="header">
+    <h1>{{ name }}</h1>
+    <div class="contact">{{ location }} | {{ phone }} | {{ email }} | {{ linkedin }}</div>
+    <div class="headline">{{ headline }}</div>
+  </div>
+
+  <h2>Professional Summary</h2>
+  <p>{{ summary }}</p>
+
+  <h2>Technical Skills</h2>
+  {% for category, items in skills.items() %}
+  <div class="skill-row"><span class="skill-cat">{{ category }}:</span> {{ items | join(', ') }}</div>
+  {% endfor %}
+
+  <h2>Professional Experience</h2>
+  {% for exp in experience %}
+  <div class="exp-item">
+    <div style="font-size: 9.5pt;"><strong>{{ exp.company }}</strong> | {{ exp.location }}</div>
+    <div class="exp-sub">{{ exp.title }}{% if exp.type %} | {{ exp.type }}{% endif %} | {{ exp.duration }}</div>
+    {% if exp.context %}
+    <div class="exp-context">{{ exp.context }}</div>
+    {% endif %}
+    <ul>
+      {% for b in exp.bullets %}
+      <li>{{ b }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endfor %}
+
+  <h2>Projects</h2>
+  {% for proj in projects %}
+  <div class="proj-item">
+    <div style="font-size: 9.5pt;"><strong>{{ proj.name }}</strong> | {{ proj.tech }}</div>
+    <ul>
+      {% for b in proj.bullets %}
+      <li>{{ b }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endfor %}
+
+  <h2>Education</h2>
+  {% for edu in education %}
+  <div class="exp-item">
+    <div style="font-size: 9.5pt;"><strong>{{ edu.institution }}</strong> | {{ edu.location }}</div>
+    <div>{{ edu.degree }} | {{ edu.year }} | CGPA: {{ edu.cgpa }}</div>
+  </div>
+  {% endfor %}
+
+  <h2>Certifications</h2>
+  <ul>
+    {% for cert in certifications %}
+    <li>{{ cert }}</li>
+    {% endfor %}
+  </ul>
+</body>
+
+</html>

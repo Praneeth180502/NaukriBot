@@ -547,7 +547,22 @@ class NaukriScraper:
     async def search_jobs(
         self, role: str, location: str, exp_min: int = 0, exp_max: int = 2
     ) -> List[RawJob]:
-        """Search Naukri for a specific role + location."""
+        """Search Naukri for a specific role + location (with scraping cache)."""
+        from dataclasses import asdict
+        from app.services.cache_manager import cache_manager, sha256_text
+
+        scrape_key = sha256_text(f"{role.lower()}|{location.lower()}|{exp_min}|{exp_max}")
+        cached = cache_manager.get("scraping", scrape_key)
+        if cached is not None:
+            try:
+                raw_list = json.loads(cached["value"].decode("utf-8"))
+                cached_jobs = [RawJob(**item) for item in raw_list]
+                cache_manager.record_duplicate_job_avoided(len(cached_jobs), latency_ms=1500.0)
+                logger.info(f"[Cache] Scraping hit for {role} in {location}: {len(cached_jobs)} jobs")
+                return cached_jobs
+            except Exception as e:
+                logger.debug(f"[Cache] Scraping deserialize error: {e}")
+
         if not self._logged_in:
             await self.login()
 
@@ -587,6 +602,20 @@ class NaukriScraper:
             await page.close()
 
         logger.info(f"Collected {len(jobs)} jobs for {role} in {location}")
+        if jobs:
+            try:
+                payload = json.dumps([asdict(j) for j in jobs], ensure_ascii=False).encode("utf-8")
+                listing_hash = sha256_text(",".join(sorted(j.external_id for j in jobs)))
+                cache_manager.set(
+                    "scraping",
+                    scrape_key,
+                    payload,
+                    ttl_seconds=settings.cache.scraping_ttl_seconds,
+                    content_hash=listing_hash,
+                    metadata={"role": role, "location": location, "count": len(jobs)},
+                )
+            except Exception as e:
+                logger.debug(f"[Cache] Failed to store scraping result: {e}")
         return jobs
 
     async def get_job_detail(self, job_url: str) -> Optional[str]:
@@ -600,12 +629,26 @@ class NaukriScraper:
                     Lightpanda is not installed or returns insufficient content.
         """
         from app.scrapers.lightpanda_fetcher import LightpandaFetcher
+        from app.services.cache_manager import cache_manager, normalize_job_url, sha256_text
+
+        norm_url = normalize_job_url(job_url)
+        cached = cache_manager.get("job_description", norm_url)
+        if cached is not None:
+            cache_manager.record_time_saved(1200.0)
+            return cached["value"].decode("utf-8", errors="ignore")
 
         # ── Fast path: Lightpanda (no cookies / session required) ─────────────
         if LightpandaFetcher.is_available():
             markdown = await LightpandaFetcher.fetch_markdown(job_url)
             if markdown and len(markdown) > 200:
                 logger.debug(f"[Lightpanda] get_job_detail fast path OK: {job_url}")
+                cache_manager.set(
+                    "job_description",
+                    norm_url,
+                    markdown.encode("utf-8"),
+                    ttl_seconds=settings.cache.job_description_ttl_seconds,
+                    content_hash=sha256_text(markdown),
+                )
                 return markdown
 
         # ── Fallback: Playwright (original behaviour, unchanged) ───────────────
@@ -618,6 +661,14 @@ class NaukriScraper:
                 page,
                 ".job-desc, .jobDescriptionText, #job-desc, .description",
             )
+            if description:
+                cache_manager.set(
+                    "job_description",
+                    norm_url,
+                    description.encode("utf-8"),
+                    ttl_seconds=settings.cache.job_description_ttl_seconds,
+                    content_hash=sha256_text(description),
+                )
             return description
         except Exception as e:
             logger.debug(f"Job detail fetch error: {e}")
@@ -1084,15 +1135,61 @@ class NaukriScraper:
         "apply now", "1-click", "easy apply", "apply",
     ]
 
-    async def auto_apply(self, job_url: str, profile_data=None) -> bool:
+    async def upload_resume(self, resume_path: str) -> bool:
+        """Upload a tailored resume PDF to the Naukri profile before applying."""
+        if not self._logged_in:
+            await self.login()
+        page = await self._new_page()
+        try:
+            await page.goto(settings.naukri.profile_url, wait_until="domcontentloaded", timeout=30_000)
+            await asyncio.sleep(2)
+            file_input = await page.query_selector("input[type='file']#attachCV, input[type='file'][name*='cv' i], input[type='file']")
+            if not file_input:
+                logger.warning("[ResumeUpload] File input not found on Naukri profile page")
+                return False
+            await file_input.set_input_files(str(resume_path))
+            await asyncio.sleep(3)
+            logger.success(f"[ResumeUpload] Uploaded tailored resume: {resume_path}")
+            return True
+        except Exception as e:
+            logger.warning(f"[ResumeUpload] Failed to upload tailored resume: {e}")
+            return False
+        finally:
+            await page.close()
+
+    async def auto_apply(
+        self,
+        job_url: str,
+        profile_data=None,
+        jd_text: str = "",
+        job_title: str = "",
+        match_score: Optional[float] = None,
+    ) -> bool:
         """
         Attempts to automatically apply to a job if:
         1. It has a direct Naukri apply button (not redirecting to company site).
         2. Profile match ticks are present (at least 1 tick found).
         Freshness is logged but no longer a hard gate.
+        Optionally tailors and uploads a JD-aligned resume if match_score < threshold.
         """
         if not self._logged_in:
             await self.login()
+
+        # Tailor resume if JD is available and existing resume is below threshold
+        try:
+            from app.services.resume_tailor import resume_tailor
+
+            effective_jd = jd_text or (await self.get_job_detail(job_url) or "")
+            tailored = await resume_tailor.tailor_for_jd(
+                effective_jd,
+                job_title=job_title,
+                current_score=match_score,
+            )
+            if tailored is not None:
+                pdf_path = await resume_tailor.render_pdf(tailored)
+                await self.upload_resume(str(pdf_path))
+        except Exception as e:
+            logger.warning(f"[ResumeTailor] Tailoring skipped due to error: {e}")
 
         # Rate limit auto-apply actions per cycle/day to stay human-plausible
         try:
@@ -1154,10 +1251,46 @@ class NaukriScraper:
                 logger.info(f"Already applied to job {job_url} based on button text. Marking success.")
                 return True
 
-            # Bug 2 fix: correct external-site keywords
+            # Bug 2 fix: hand off external company-site applies to company_apply.ApplyEngine
             if any(kw in btn_text for kw in self._EXTERNAL_APPLY_KEYWORDS):
-                logger.debug(f"Redirects to external site ({btn_text!r}). Skipping auto-apply.")
-                return False
+                logger.info(f"[ExternalApply] Redirects to external site ({btn_text!r}); routing to company_apply.")
+                try:
+                    from company_apply.apply_engine import ApplyEngine
+                    from company_apply.profile_config import load_profile
+
+                    external_url = ""
+                    try:
+                        async with page.context.expect_page(timeout=8000) as new_page_info:
+                            await apply_btn.click()
+                        ext_page = await new_page_info.value
+                        await ext_page.wait_for_load_state("domcontentloaded", timeout=15000)
+                        external_url = ext_page.url
+                        await ext_page.close()
+                    except Exception:
+                        await apply_btn.click()
+                        await asyncio.sleep(2)
+                        external_url = page.url
+
+                    if not external_url or "naukri.com" in external_url.lower():
+                        logger.warning(f"[ExternalApply] Could not resolve external URL (got {external_url!r})")
+                        return False
+
+                    login_markers = ("login", "signin", "sign-in", "auth", "sso", "register", "signup")
+                    if any(m in external_url.lower() for m in login_markers):
+                        logger.info(f"[ExternalApply] External site requires login ({external_url}); ignoring.")
+                        return False
+
+                    prof_path = Path("company_apply/profile.json")
+                    profile_data_dict = json.loads(prof_path.read_text(encoding="utf-8")) if prof_path.exists() else None
+                    profile = load_profile(profile_data_dict)
+                    profile.resume_path = settings.naukri.resume_path
+                    engine = ApplyEngine(profile, headless=settings.naukri.headless)
+                    result = await engine.apply(external_url)
+                    logger.info(f"[ExternalApply] {result}")
+                    return bool(result.success)
+                except Exception as e:
+                    logger.warning(f"[ExternalApply] company_apply failed: {e}")
+                    return False
 
             if not any(kw in btn_text for kw in self._DIRECT_APPLY_KEYWORDS):
                 logger.debug(f"Button text not a recognised apply action: {btn_text!r}")

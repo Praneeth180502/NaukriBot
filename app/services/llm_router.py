@@ -193,11 +193,43 @@ class LLMRouter:
         system: str = "You are a helpful assistant.",
         task: str = "general",                    # used for logging/tracing
         rule_based_fallback: Optional[str] = None,  # returned if all LLMs fail
+        temperature: float = 0.0,
     ) -> LLMResponse:
         """
         Call LLMs in priority order. Falls back on 429/quota errors.
         Always returns an LLMResponse — never raises.
         """
+        import json
+        from dataclasses import asdict
+        from app.core.config import settings
+        from app.services.cache_manager import cache_manager, sha256_text
+
+        input_hash = sha256_text(f"{system}\n{prompt}")
+        cache_key = sha256_text(
+            json.dumps(
+                {
+                    "model_chain": "gemini-2.0-flash|llama-3.1-8b-instant",
+                    "prompt_version": settings.cache.prompt_version,
+                    "input_hash": input_hash,
+                    "temperature": temperature,
+                },
+                sort_keys=True,
+            )
+        )
+        cached = cache_manager.get("llm_response", cache_key)
+        if cached is not None:
+            try:
+                data = json.loads(cached["value"].decode("utf-8"))
+                resp = LLMResponse(**data)
+                cache_manager.record_llm_saved(
+                    tokens=resp.tokens_used,
+                    latency_ms=resp.latency_ms or 300.0,
+                )
+                logger.debug(f"[Cache] LLM hit for task={task} ({resp.tokens_used} tokens saved)")
+                return resp
+            except Exception as e:
+                logger.debug(f"[Cache] LLM deserialize error: {e}")
+
         for provider_name, caller in self._providers:
             if provider_name in self._exhausted:
                 logger.debug(f"[LLMRouter] Skipping {provider_name} (marked exhausted)")
@@ -218,6 +250,15 @@ class LLMRouter:
                     latency_ms=response.latency_ms,
                     success=True,
                 )
+                if response.success and response.text and response.text.strip():
+                    cache_manager.set(
+                        "llm_response",
+                        cache_key,
+                        json.dumps(asdict(response), ensure_ascii=False).encode("utf-8"),
+                        ttl_seconds=settings.cache.llm_response_ttl_seconds,
+                        content_hash=input_hash,
+                        metadata={"task": task, "provider": response.provider, "model": response.model},
+                    )
                 return response
 
             except Exception as e:
