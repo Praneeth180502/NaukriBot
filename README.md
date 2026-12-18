@@ -15,6 +15,9 @@ Production-grade autonomous job discovery, matching, auto-application, and track
 | 🪢 **Langfuse observability**      | Trace every LLM call, cycle, and scoring step                                        |
 | 🔐 **Centralised secrets**         | All credentials live in `user_data/` — nothing hardcoded                          |
 | 📁 **`user_data/` folder**       | Single personal data folder, fully gitignored                                        |
+| 🧠 **Centralized Caching**       | SQLite WAL cache (`cache_store.db`) for JDs, embeddings, LLM responses & scraping    |
+| 📄 **JD-Aware Resume Tailor**    | Factual-guardrail LLM tailoring + Playwright A4 PDF export when match < threshold    |
+| 🌐 **Company-Site Auto-Apply**   | Routes external apply links to `company_apply.ApplyEngine` (skips login-gated sites) |
 
 ---
 
@@ -47,13 +50,16 @@ flowchart TB
 
     subgraph IntelligenceServices["AI & Matching Engine (app/services)"]
         ResumeParser["Resume Parser\n(PyMuPDF / SpaCy)"]
+        ResumeTailor["Resume Tailor\n(Factual Guardrails + PDF)"]
         EmbeddingEngine["Embedding & Vector Search\n(SentenceTransformers / FAISS)"]
         RankingEngine["Ranking & Scoring Engine"]
         LearningEngine["Learning & Feedback Engine"]
+        CacheManager[("Centralized Cache\n(cache_store.db + Metrics)")]
     end
 
     subgraph ScraperLayer["Scraper & Automation Layer (app/scrapers)"]
         NaukriScraper["Naukri Scraper\n(Playwright + Real Chrome)"]
+        CompanyApply["Company Apply Engine\n(company_apply/)"]
         Stealth["Stealth & Fingerprint Spoofing"]
         SessionCache["Session Cache\n(naukri_session.json)"]
         ChatbotHandler["Chatbot Handler\n(LLM-powered + guardrailed)"]
@@ -91,12 +97,15 @@ flowchart TB
     Agent --> ResumeParser & EmbeddingEngine & RankingEngine
     Agent --> Database
     EmbeddingEngine <--> FAISSIndex
+    EmbeddingEngine & LLMRouter & NaukriScraper & ResumeTailor <--> CacheManager
 
     NaukriScraper -->|Answer screening Q's| ChatbotHandler
-    ChatbotHandler --> LLMRouter
+    NaukriScraper -->|Tailor & upload CV| ResumeTailor
+    NaukriScraper -->|External apply| CompanyApply
+    ChatbotHandler & ResumeTailor --> LLMRouter
 
     Agent --> Telegram
-    Dashboard --> Database
+    Dashboard --> Database & CacheManager
     Telegram --> LearningEngine --> RankingEngine
 ```
 
