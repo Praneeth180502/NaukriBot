@@ -33,6 +33,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if (FRONTEND_DIST_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST_DIR / "assets")), name="assets")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -41,6 +44,9 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/", include_in_schema=False)
 @app.get("/dashboard", include_in_schema=False)
 def serve_dashboard():
+    vite_index = FRONTEND_DIST_DIR / "index.html"
+    if vite_index.exists():
+        return FileResponse(str(vite_index))
     dashboard_file = STATIC_DIR / "dashboard.html"
     if not dashboard_file.exists():
         raise HTTPException(status_code=404, detail="Dashboard UI not found")
