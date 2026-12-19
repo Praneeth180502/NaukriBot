@@ -52,7 +52,7 @@ class LLMResponse:
 # ─────────────────────────────────────────────────────────────────────────────
 
 async def _call_gemini(prompt: str, system: str) -> LLMResponse:
-    """Call Google Gemini 2.0 Flash (1,500 req/day free)."""
+    """Call Google Gemini 3.8 Flash (free tier primary)."""
     import google.generativeai as genai
     from app.core.config import settings
 
@@ -63,7 +63,7 @@ async def _call_gemini(prompt: str, system: str) -> LLMResponse:
     start_time = time.perf_counter()
     genai.configure(api_key=api_key)
     model = genai.GenerativeModel(
-        model_name="gemini-2.0-flash",
+        model_name="gemini-3.8-flash",
         system_instruction=system,
     )
     response = await asyncio.to_thread(
@@ -92,7 +92,7 @@ async def _call_gemini(prompt: str, system: str) -> LLMResponse:
     return LLMResponse(
         text=text,
         provider="gemini",
-        model="gemini-2.0-flash",
+        model="gemini-3.8-flash",
         success=True,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
@@ -120,7 +120,7 @@ async def _call_groq(prompt: str, system: str) -> LLMResponse:
                 "Content-Type": "application/json",
             },
             json={
-                "model": "llama-3.1-8b-instant",
+                "model": "openai/gpt-oss-20b",
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user",   "content": prompt},
@@ -142,7 +142,7 @@ async def _call_groq(prompt: str, system: str) -> LLMResponse:
         return LLMResponse(
             text=text,
             provider="groq",
-            model="llama-3.1-8b-instant",
+            model="openai/gpt-oss-20b",
             success=True,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -208,7 +208,7 @@ class LLMRouter:
         cache_key = sha256_text(
             json.dumps(
                 {
-                    "model_chain": "gemini-2.0-flash|llama-3.1-8b-instant",
+                    "model_chain": "gemini-3.8-flash|openai/gpt-oss-20b",
                     "prompt_version": settings.cache.prompt_version,
                     "input_hash": input_hash,
                     "temperature": temperature,
@@ -276,7 +276,7 @@ class LLMRouter:
                     )
                 
                 # Audit log failed attempt
-                model_name = "gemini-2.0-flash" if provider_name == "gemini" else "llama-3.1-8b-instant"
+                model_name = "gemini-3.8-flash" if provider_name == "gemini" else "openai/gpt-oss-20b"
                 model_audit.record_call(
                     task=task,
                     provider=provider_name,

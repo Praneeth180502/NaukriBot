@@ -19,16 +19,16 @@ from app.core.logging import logger
 # Official pricing reference (USD per million tokens) & free tier limits
 PROVIDER_METRICS = {
     "gemini": {
-        "name": "Google Gemini 2.0 Flash",
-        "default_model": "gemini-2.0-flash",
+        "name": "Google Gemini 3.8 Flash",
+        "default_model": "gemini-3.8-flash",
         "daily_free_requests": 1500,
         "input_cost_per_million": 0.10,    # $0.10 / 1M input tokens
         "output_cost_per_million": 0.40,   # $0.40 / 1M output tokens
         "currency": "USD",
     },
     "groq": {
-        "name": "Groq Llama 3.1 8B Instant",
-        "default_model": "llama-3.1-8b-instant",
+        "name": "Groq GPT-OSS 20B",
+        "default_model": "openai/gpt-oss-20b",
         "daily_free_requests": 14400,
         "input_cost_per_million": 0.05,    # $0.05 / 1M input tokens
         "output_cost_per_million": 0.08,   # $0.08 / 1M output tokens

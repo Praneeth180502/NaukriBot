@@ -88,11 +88,10 @@ export function App() {
             <button
               key={id}
               onClick={() => setTab(id as Tab)}
-              className={`py-3 border-b-2 flex items-center gap-2 font-medium transition cursor-pointer ${
-                tab === id
-                  ? 'border-cyan-400 text-cyan-300'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
-              }`}
+              className={`py-3 border-b-2 flex items-center gap-2 font-medium transition cursor-pointer ${tab === id
+                ? 'border-cyan-400 text-cyan-300'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                }`}
             >
               <Icon className="w-4 h-4" />
               {label}
@@ -211,6 +210,7 @@ export function App() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <ProviderCard
                 title="Google Gemini 2.0 Flash"
+                title="Google Gemini 3.8 Flash"
                 rpd={`${quotas.gemini?.requests_today ?? 0} / ${quotas.gemini?.daily_limit ?? 1500}`}
                 promptTokens={today.by_provider?.gemini?.prompt_tokens ?? 0}
                 compTokens={today.by_provider?.gemini?.completion_tokens ?? 0}
@@ -218,6 +218,7 @@ export function App() {
               />
               <ProviderCard
                 title="Groq Llama 3.1 8B Instant"
+                title="Groq GPT-OSS 20B"
                 rpd={`${quotas.groq?.requests_today ?? 0} / ${quotas.groq?.daily_limit ?? 14400}`}
                 promptTokens={today.by_provider?.groq?.prompt_tokens ?? 0}
                 compTokens={today.by_provider?.groq?.completion_tokens ?? 0}
@@ -256,11 +257,10 @@ export function App() {
                         <td className="py-3 px-4 text-right">{l.latency_ms}ms</td>
                         <td className="py-3 px-4 text-center">
                           <span
-                            className={`px-2 py-0.5 rounded ${
-                              l.success
-                                ? 'bg-emerald-500/10 text-emerald-400'
-                                : 'bg-rose-500/10 text-rose-400'
-                            }`}
+                            className={`px-2 py-0.5 rounded ${l.success
+                              ? 'bg-emerald-500/10 text-emerald-400'
+                              : 'bg-rose-500/10 text-rose-400'
+                              }`}
                           >
                             {l.success ? 'OK' : 'ERR'}
                           </span>
