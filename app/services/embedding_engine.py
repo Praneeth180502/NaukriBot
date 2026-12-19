@@ -78,6 +78,7 @@ class EmbeddingEngine:
         if not texts:
             return np.empty((0, self._dim), dtype=np.float32)
 
+        import time
         from app.services.cache_manager import cache_manager, sha256_text
 
         model_id = settings.models.embedding_model
@@ -93,7 +94,7 @@ class EmbeddingEngine:
                 vec = np.frombuffer(cached["value"], dtype=np.float32).copy()
                 if vec.shape[0] == self._dim:
                     results[idx] = vec
-                    cache_manager.record_embedding_reused(1, latency_ms=5.0)
+                    cache_manager.record_embedding_reused(1)
                     continue
             miss_indices.append(idx)
             miss_texts.append(text)
@@ -101,9 +102,14 @@ class EmbeddingEngine:
 
         if miss_texts:
             self.load()
+            t0 = time.perf_counter()
             vectors = self._model.encode(miss_texts, convert_to_numpy=True, show_progress_bar=False)
             faiss.normalize_L2(vectors)
             vectors = vectors.astype(np.float32)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            per_item_ms = elapsed_ms / max(1, len(miss_texts))
+            for _ in miss_texts:
+                cache_manager.record_observed_latency("embedding", per_item_ms)
             ttl = settings.cache.embedding_ttl_seconds
             for i, orig_idx in enumerate(miss_indices):
                 vec = vectors[i]

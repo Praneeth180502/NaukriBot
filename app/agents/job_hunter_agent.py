@@ -161,6 +161,7 @@ class JobHunterAgent:
         self.profile_engine = ProfileEngine()
         self.guardrails   = get_pipeline()
         self._profile_cache: Optional[ProfileData] = None
+        self._cycle_lock = asyncio.Lock()
 
     # ── Bootstrap ─────────────────────────────────────────────────────────
 
@@ -194,13 +195,40 @@ class JobHunterAgent:
     # ── Main cycle ────────────────────────────────────────────────────────
 
     async def run_cycle(self):
-        logger.info("=== Job hunter cycle starting ===")
+        from uuid import uuid4
+        from app.core.metrics import CycleMetrics
+        from app.services.cache_manager import cache_manager
+        from app.services.llm_router import llm_router
+
+        metrics = CycleMetrics(cycle_id=uuid4().hex[:8])
+        if self._cycle_lock.locked():
+            metrics.skipped_reason = "cycle_already_running"
+            logger.warning("[Scheduler] Skipping overlapping cycle — previous cycle still running")
+            logger.info(metrics.to_summary_line())
+            return
+
+        async with self._cycle_lock:
+            cache_before = cache_manager.snapshot_counters()
+            llm_before = llm_router.get_call_totals()
+            try:
+                await self._run_cycle_inner(metrics)
+            finally:
+                cache_after = cache_manager.snapshot_counters()
+                llm_after = llm_router.get_call_totals()
+                metrics.finalize_cache_delta(cache_before, cache_after)
+                metrics.llm_calls = max(0, llm_after["calls"] - llm_before["calls"])
+                metrics.llm_time_ms = max(0.0, llm_after["time_ms"] - llm_before["time_ms"])
+                logger.info(metrics.to_summary_line())
+
+    async def _run_cycle_inner(self, metrics):
+        logger.info(f"=== Job hunter cycle starting ({metrics.cycle_id}) ===")
 
         if self._profile_cache is None:
             await self.bootstrap()
 
         profile = self._profile_cache
         if not profile:
+            metrics.skipped_reason = "no_profile"
             logger.error("No profile available — skipping cycle")
             return
 
@@ -210,48 +238,58 @@ class JobHunterAgent:
 
         async with NaukriScraper() as scraper:
             # 1a. Keyword-based search (existing behaviour)
-            for role in settings.search.target_roles:
-                for location in settings.search.locations:
-                    try:
-                        raw = await scraper.search_jobs(
-                            role, location,
-                            settings.search.experience_min,
-                            settings.search.experience_max,
-                        )
-                        all_raw.extend(raw)
-                        await asyncio.sleep(2)
-                    except Exception as e:
-                        logger.error(f"Scrape error ({role}/{location}): {e}")
+            with metrics.measure("search"):
+                for role in settings.search.target_roles:
+                    for location in settings.search.locations:
+                        try:
+                            raw = await scraper.search_jobs(
+                                role, location,
+                                settings.search.experience_min,
+                                settings.search.experience_max,
+                            )
+                            all_raw.extend(raw)
+                            await asyncio.sleep(2)
+                        except Exception as e:
+                            metrics.record_failure(f"search:{type(e).__name__}")
+                            logger.error(f"Scrape error ({role}/{location}): {e}")
 
+            metrics.search_jobs_raw = len(all_raw)
             logger.info(f"Search jobs collected: {len(all_raw)}")
 
             # 1b. Notification centre — recommended / matched jobs (new)
-            try:
-                notif_raw = await scraper.scrape_notification_jobs()
-                if notif_raw:
-                    logger.info(
-                        f"Notification centre jobs collected: {len(notif_raw)}"
-                    )
-                    # Record external IDs so we can skip the experience gate later
-                    for nj in notif_raw:
-                        notif_external_ids.add(nj.external_id)
-                    all_raw.extend(notif_raw)
-                else:
-                    logger.info("No notification jobs found this cycle")
-            except Exception as e:
-                logger.error(f"Notification scrape error: {e}")
+            with metrics.measure("notifications"):
+                try:
+                    notif_raw = await scraper.scrape_notification_jobs()
+                    if notif_raw:
+                        metrics.notification_jobs_raw = len(notif_raw)
+                        logger.info(
+                            f"Notification centre jobs collected: {len(notif_raw)}"
+                        )
+                        # Record external IDs so we can skip the experience gate later
+                        for nj in notif_raw:
+                            notif_external_ids.add(nj.external_id)
+                        all_raw.extend(notif_raw)
+                    else:
+                        logger.info("No notification jobs found this cycle")
+                except Exception as e:
+                    metrics.record_failure(f"notifications:{type(e).__name__}")
+                    logger.error(f"Notification scrape error: {e}")
 
             logger.info(f"Total raw jobs collected: {len(all_raw)}")
 
             # 2. Persist new jobs → get back safe JobData list
-            new_job_data = self._persist_new_jobs(all_raw)
+            with metrics.measure("persist"):
+                new_job_data = self._persist_new_jobs(all_raw, metrics=metrics)
+            metrics.persisted_jobs = len(new_job_data)
             logger.info(f"New jobs persisted: {len(new_job_data)}")
             if not new_job_data:
                 logger.info("No new jobs this cycle")
                 return
 
             # 3. Score → returns new JobData list with scores filled in
-            scored = self._score_jobs(new_job_data, profile)
+            with metrics.measure("scoring"):
+                scored = self._score_jobs(new_job_data, profile)
+            metrics.scored_jobs = len(scored)
 
             # 4a. High-match search jobs (existing rule):
             #     • experience_min ≤ 1 yr  AND
@@ -279,41 +317,56 @@ class JobHunterAgent:
 
             applied_count = 0
 
-            # Auto-apply: top 5 high-match search jobs (existing cap)
-            for job in high_match_search[:5]:
-                try:
-                    success = await scraper.auto_apply(job.apply_url, profile_data=profile)
-                    if success:
-                        self.mark_applied(
-                            job.id,
-                            notes="Auto-applied via Naukri direct apply",
-                        )
-                        await self.telegram.send_message(
-                            f"✅ *Auto-Applied!* Just applied to *{job.title}* at *{job.company}*."
-                        )
-                        applied_count += 1
-                except Exception as e:
-                    logger.error(f"Auto-apply pipeline error for job {job.id}: {e}")
+            with metrics.measure("apply"):
+                # Auto-apply: top 5 high-match search jobs (existing cap)
+                for job in high_match_search[:5]:
+                    metrics.apply_attempts += 1
+                    try:
+                        success = await scraper.auto_apply(job.apply_url, profile_data=profile)
+                        if success:
+                            metrics.apply_confirmed += 1
+                            self.mark_applied(
+                                job.id,
+                                notes="Auto-applied via Naukri direct apply",
+                            )
+                            await self.telegram.send_message(
+                                f"✅ *Auto-Applied!* Just applied to *{job.title}* at *{job.company}*."
+                            )
+                            applied_count += 1
+                        else:
+                            metrics.apply_failed += 1
+                            metrics.record_failure("apply:returned_false")
+                    except Exception as e:
+                        metrics.apply_failed += 1
+                        metrics.record_failure(f"apply:{type(e).__name__}")
+                        logger.error(f"Auto-apply pipeline error for job {job.id}: {e}")
 
-            # Auto-apply: ALL notification-sourced jobs (no cap, no experience gate)
-            for job in notif_jobs:
-                try:
-                    success = await scraper.auto_apply(job.apply_url, profile_data=profile)
-                    if success:
-                        self.mark_applied(
-                            job.id,
-                            notes="Auto-applied via Naukri notification recommendation",
+                # Auto-apply: ALL notification-sourced jobs (no cap, no experience gate)
+                for job in notif_jobs:
+                    metrics.apply_attempts += 1
+                    try:
+                        success = await scraper.auto_apply(job.apply_url, profile_data=profile)
+                        if success:
+                            metrics.apply_confirmed += 1
+                            self.mark_applied(
+                                job.id,
+                                notes="Auto-applied via Naukri notification recommendation",
+                            )
+                            await self.telegram.send_message(
+                                f"🔔 *Notification Apply!* Applied to *{job.title}* at *{job.company}* "
+                                f"(Naukri recommended)."
+                            )
+                            applied_count += 1
+                        else:
+                            metrics.apply_failed += 1
+                            metrics.record_failure("notif_apply:returned_false")
+                        await asyncio.sleep(1)   # small delay between notification applies
+                    except Exception as e:
+                        metrics.apply_failed += 1
+                        metrics.record_failure(f"notif_apply:{type(e).__name__}")
+                        logger.error(
+                            f"Notification auto-apply error for job {job.id}: {e}"
                         )
-                        await self.telegram.send_message(
-                            f"🔔 *Notification Apply!* Applied to *{job.title}* at *{job.company}* "
-                            f"(Naukri recommended)."
-                        )
-                        applied_count += 1
-                    await asyncio.sleep(1)   # small delay between notification applies
-                except Exception as e:
-                    logger.error(
-                        f"Notification auto-apply error for job {job.id}: {e}"
-                    )
 
             logger.info(
                 f"Auto-apply phase done: {applied_count} applied "
@@ -322,13 +375,16 @@ class JobHunterAgent:
 
             # Send Telegram alerts for all applied jobs
             alert_jobs = high_match_search[:5] + notif_jobs
-            await self._send_alerts(alert_jobs, profile)
+            with metrics.measure("alerts"):
+                await self._send_alerts(alert_jobs, profile)
 
         # 5. Skill gaps
-        self._update_skill_gaps(new_job_data, profile)
+        with metrics.measure("skill_gaps"):
+            self._update_skill_gaps(new_job_data, profile)
 
         # 6. Persist FAISS
-        self.embedding.save_index()
+        with metrics.measure("faiss_save"):
+            self.embedding.save_index()
 
         logger.success(
             f"Cycle done: {len(new_job_data)} new jobs, "
@@ -337,7 +393,7 @@ class JobHunterAgent:
 
     # ── Persist new jobs ──────────────────────────────────────────────────
 
-    def _persist_new_jobs(self, raw_jobs: List[RawJob]) -> List[JobData]:
+    def _persist_new_jobs(self, raw_jobs: List[RawJob], metrics=None) -> List[JobData]:
         """
         Write new jobs to DB. Returns List[JobData] (session-safe).
         All ORM work happens inside the with block.
@@ -348,6 +404,8 @@ class JobHunterAgent:
                 try:
                     existing = db.query(Job).filter_by(external_id=raw.external_id).first()
                     if existing:
+                        if metrics is not None:
+                            metrics.duplicates_removed += 1
                         continue
 
                     # Guardrail: scan for scams / injection / credential theft before storing
@@ -355,6 +413,8 @@ class JobHunterAgent:
                         raw.title, raw.company, raw.description, raw.required_skills
                     )
                     if report.blocked:
+                        if metrics is not None:
+                            metrics.blocked_by_guardrail += 1
                         logger.warning(
                             f"Blocked unsafe job '{raw.title}' @ {raw.company}: {report.summary()}"
                         )
@@ -367,6 +427,8 @@ class JobHunterAgent:
                         exp_data["experience_min"] >= 2.0
                         and raw.source != "naukri_notification"
                     ):
+                        if metrics is not None:
+                            metrics.filtered_by_experience += 1
                         continue
 
                     job = Job(

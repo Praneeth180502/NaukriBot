@@ -182,6 +182,11 @@ class LLMRouter:
         ]
         # Track which providers are exhausted for the day (reset at midnight)
         self._exhausted: set[str] = set()
+        self._total_calls: int = 0
+        self._total_latency_ms: float = 0.0
+
+    def get_call_totals(self) -> dict:
+        return {"calls": self._total_calls, "time_ms": self._total_latency_ms}
 
     def _is_quota_error(self, error: Exception) -> bool:
         msg = str(error).lower()
@@ -223,7 +228,7 @@ class LLMRouter:
                 resp = LLMResponse(**data)
                 cache_manager.record_llm_saved(
                     tokens=resp.tokens_used,
-                    latency_ms=resp.latency_ms or 300.0,
+                    latency_ms=resp.latency_ms if resp.latency_ms > 0 else None,
                 )
                 logger.debug(f"[Cache] LLM hit for task={task} ({resp.tokens_used} tokens saved)")
                 return resp
@@ -238,6 +243,9 @@ class LLMRouter:
             try:
                 logger.debug(f"[LLMRouter] Trying {provider_name} for task={task}")
                 response = await caller(prompt, system)
+                self._total_calls += 1
+                self._total_latency_ms += max(0.0, response.latency_ms)
+                cache_manager.record_observed_latency("llm_response", response.latency_ms)
                 logger.success(f"[LLMRouter] {provider_name} succeeded for task={task}")
                 
                 # Audit log successful call

@@ -3,21 +3,42 @@ export interface JobItem {
   title: string;
   company: string;
   location: string;
-  experience_min: number;
-  experience_max: number;
-  final_score: number | null;
+  experience?: string;
+  required_skills?: string[];
+  scores?: {
+    final: number | null;
+    resume_match?: number | null;
+    skill_match?: number | null;
+    location_match?: number | null;
+    experience_match?: number | null;
+    company_reputation?: number | null;
+  };
+  final_score?: number | null;
   apply_url: string;
+  source?: string;
   discovered_at: string | null;
 }
 
 export interface AppliedJobItem {
   id?: number;
+  job_id?: number;
   title?: string;
   company?: string;
   location?: string;
   status?: string;
   applied_at?: string;
   apply_url?: string;
+  final_score?: number | null;
+}
+
+export interface SkillGapItem {
+  skill: string;
+  jobs_requiring: number;
+}
+
+export interface AppliedJobsResponse {
+  summary?: Record<string, any>;
+  jobs: AppliedJobItem[];
 }
 
 export interface ModelAuditLog {
@@ -32,6 +53,18 @@ export interface ModelAuditLog {
   cost_usd: number;
   success: boolean;
   error?: string | null;
+}
+
+export interface HourlySummaryItem {
+  timestamp: string;
+  window_hours: number;
+  summary: string;
+  provider: string;
+  model: string;
+  tokens_used: number;
+  latency_ms: number;
+  discovered_count: number;
+  applied_count: number;
 }
 
 export interface CacheStats {
@@ -55,9 +88,11 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getHealth: () => fetchJson<{ status: string; app: string; version: string }>('/health'),
   getStats: () => fetchJson<Record<string, any>>('/stats'),
   getJobs: (limit = 50) => fetchJson<JobItem[]>(`/jobs?limit=${limit}`),
-  getAppliedJobs: () => fetchJson<AppliedJobItem[]>('/applied-jobs'),
+  getAppliedJobs: () => fetchJson<AppliedJobsResponse>('/applied-jobs?limit=300'),
+  getSkillGaps: (limit = 24) => fetchJson<SkillGapItem[]>(`/skillgaps?limit=${limit}`),
   getModelAudit: () => fetchJson<Record<string, any>>('/audit/models'),
   getModelLogs: (limit = 50) => fetchJson<ModelAuditLog[]>(`/audit/models/logs?limit=${limit}`),
   getCacheStats: () => fetchJson<CacheStats>('/cache/stats'),
@@ -65,4 +100,7 @@ export const api = {
     fetchJson<{ removed: number }>(`/cache/invalidate${namespace ? `?namespace=${encodeURIComponent(namespace)}` : ''}`, {
       method: 'POST',
     }),
+  getHourlySummaries: (limit = 5) => fetchJson<HourlySummaryItem[]>(`/summaries/hourly?limit=${limit}`),
+  generateHourlySummary: (hours = 1) =>
+    fetchJson<HourlySummaryItem>(`/summaries/hourly/generate?hours=${hours}`, { method: 'POST' }),
 };

@@ -27,11 +27,15 @@ class ProfileEngine:
     def __init__(self):
         self._parser = ResumeParser()
 
-    async def build_or_refresh_profile(self) -> Tuple[UserProfile, List[UserSkill]]:
+    async def build_or_refresh_profile(self, force: bool = False) -> Tuple[UserProfile, List[UserSkill]]:
         """
         Build or refresh profile. Returns (profile, skills).
-        Safe to call repeatedly — will not duplicate.
+        Skips PDF re-parsing and Naukri profile scraping if the resume PDF
+        SHA-256 hash is unchanged and the DB already holds the parsed profile.
         """
+        import hashlib
+        from app.services.cache_manager import cache_manager
+
         with session_scope() as db:
             profile = db.query(UserProfile).first()
             if profile is None:
@@ -39,6 +43,26 @@ class ProfileEngine:
                 db.add(profile)
                 db.flush()
             profile_id = profile.id
+            has_resume_text = bool(profile.resume_text)
+            skill_count = db.query(UserSkill).filter_by(profile_id=profile_id).count()
+
+        resume_path = Path(settings.naukri.resume_path)
+        current_hash = ""
+        if resume_path.exists():
+            current_hash = hashlib.sha256(resume_path.read_bytes()).hexdigest()
+
+        if not force and current_hash and has_resume_text and skill_count > 0:
+            cached = cache_manager.get("resume_profile", "active_cv")
+            if cached is not None and cached.get("content_hash") == current_hash:
+                logger.info(
+                    f"[ProfileEngine] Resume unchanged (SHA-256 match); loading stored profile "
+                    f"({skill_count} skills) from DB without re-parsing."
+                )
+                with session_scope() as db:
+                    profile = db.query(UserProfile).get(profile_id)
+                    skills = db.query(UserSkill).filter_by(profile_id=profile_id).all()
+                    db.expunge_all()
+                    return profile, skills
 
         # Parse resume
         parsed = self._parse_resume()
@@ -47,7 +71,18 @@ class ProfileEngine:
         naukri_data = await self._scrape_naukri_profile()
 
         # Merge and persist
-        return self._merge_and_persist(profile_id, parsed, naukri_data)
+        profile, skills = self._merge_and_persist(profile_id, parsed, naukri_data)
+
+        if current_hash:
+            cache_manager.set(
+                "resume_profile",
+                "active_cv",
+                b"ok",
+                ttl_seconds=0,  # persist until CV file bytes change
+                content_hash=current_hash,
+                metadata={"resume_path": str(resume_path)},
+            )
+        return profile, skills
 
     def _parse_resume(self) -> Optional[ParsedResume]:
         resume_path = settings.naukri.resume_path

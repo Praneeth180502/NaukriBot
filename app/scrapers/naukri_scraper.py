@@ -557,7 +557,7 @@ class NaukriScraper:
             try:
                 raw_list = json.loads(cached["value"].decode("utf-8"))
                 cached_jobs = [RawJob(**item) for item in raw_list]
-                cache_manager.record_duplicate_job_avoided(len(cached_jobs), latency_ms=1500.0)
+                cache_manager.record_duplicate_job_avoided(len(cached_jobs))
                 logger.info(f"[Cache] Scraping hit for {role} in {location}: {len(cached_jobs)} jobs")
                 return cached_jobs
             except Exception as e:
@@ -566,6 +566,8 @@ class NaukriScraper:
         if not self._logged_in:
             await self.login()
 
+        import time as _time
+        _t0 = _time.perf_counter()
         page = await self._new_page()
         jobs: List[RawJob] = []
 
@@ -602,6 +604,7 @@ class NaukriScraper:
             await page.close()
 
         logger.info(f"Collected {len(jobs)} jobs for {role} in {location}")
+        cache_manager.record_observed_latency("scraping", (_time.perf_counter() - _t0) * 1000.0)
         if jobs:
             try:
                 payload = json.dumps([asdict(j) for j in jobs], ensure_ascii=False).encode("utf-8")
@@ -631,17 +634,23 @@ class NaukriScraper:
         from app.scrapers.lightpanda_fetcher import LightpandaFetcher
         from app.services.cache_manager import cache_manager, normalize_job_url, sha256_text
 
+        import time as _time
         norm_url = normalize_job_url(job_url)
         cached = cache_manager.get("job_description", norm_url)
         if cached is not None:
-            cache_manager.record_time_saved(1200.0)
+            avg_ms = cache_manager.get_average_latency("job_description")
+            cache_manager.record_time_saved(avg_ms)
             return cached["value"].decode("utf-8", errors="ignore")
 
+        _jd_t0 = _time.perf_counter()
         # ── Fast path: Lightpanda (no cookies / session required) ─────────────
         if LightpandaFetcher.is_available():
             markdown = await LightpandaFetcher.fetch_markdown(job_url)
             if markdown and len(markdown) > 200:
                 logger.debug(f"[Lightpanda] get_job_detail fast path OK: {job_url}")
+                cache_manager.record_observed_latency(
+                    "job_description", (_time.perf_counter() - _jd_t0) * 1000.0
+                )
                 cache_manager.set(
                     "job_description",
                     norm_url,
@@ -662,6 +671,9 @@ class NaukriScraper:
                 ".job-desc, .jobDescriptionText, #job-desc, .description",
             )
             if description:
+                cache_manager.record_observed_latency(
+                    "job_description", (_time.perf_counter() - _jd_t0) * 1000.0
+                )
                 cache_manager.set(
                     "job_description",
                     norm_url,

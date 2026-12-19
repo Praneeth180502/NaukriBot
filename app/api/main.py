@@ -188,6 +188,22 @@ def invalidate_cache(namespace: Optional[str] = None, cache_key: Optional[str] =
     return {"removed": removed, "namespace": namespace, "cache_key": cache_key}
 
 
+# ── Hourly LLM Activity Summary ───────────────────────────────────────────────
+
+@app.get("/summaries/hourly", tags=["Summaries"])
+def get_hourly_summaries(limit: int = Query(10, ge=1, le=50)):
+    """Return the most recent hourly LLM activity summaries (newest first)."""
+    from app.services.hourly_summary import hourly_summary_service
+    return hourly_summary_service.get_recent(limit=limit)
+
+
+@app.post("/summaries/hourly/generate", tags=["Summaries"])
+async def generate_hourly_summary_now(hours: int = Query(1, ge=1, le=24)):
+    """Generate a fresh LLM summary for the last N hours immediately."""
+    from app.services.hourly_summary import hourly_summary_service
+    return await hourly_summary_service.generate_summary(hours=hours, send_telegram=False)
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _job_dict(j: Job) -> dict:

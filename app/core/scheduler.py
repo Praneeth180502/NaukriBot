@@ -53,10 +53,19 @@ class JobScheduler:
             replace_existing=True,
         )
 
+        # Hourly LLM activity summary
+        self._scheduler.add_job(
+            self._hourly_summary,
+            trigger=IntervalTrigger(hours=1),
+            id="hourly_summary",
+            name="Hourly LLM activity summary",
+            replace_existing=True,
+        )
+
         self._scheduler.start()
         logger.success(
             f"Scheduler started: discovery every {interval} min, "
-            f"snapshot at midnight, profile refresh every 24h"
+            f"hourly LLM summary, snapshot at midnight, profile refresh every 24h"
         )
 
     def stop(self):
@@ -114,3 +123,11 @@ class JobScheduler:
             logger.success("[Scheduler] Profile refreshed")
         except Exception as e:
             logger.error(f"[Scheduler] Profile refresh error: {e}")
+
+    async def _hourly_summary(self):
+        logger.info("[Scheduler] Generating hourly LLM activity summary")
+        try:
+            from app.services.hourly_summary import hourly_summary_service
+            await hourly_summary_service.generate_summary(hours=1, send_telegram=True)
+        except Exception as e:
+            logger.error(f"[Scheduler] Hourly summary error: {e}")

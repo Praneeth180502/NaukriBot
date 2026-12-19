@@ -51,6 +51,8 @@ class CacheMetrics:
     tokens_saved: int = 0
     embeddings_reused: int = 0
     duplicate_jobs_avoided: int = 0
+    latency_totals_ms: Dict[str, float] = field(default_factory=dict)
+    latency_counts: Dict[str, int] = field(default_factory=dict)
 
     def _ns(self, namespace: str) -> NamespaceStats:
         if namespace not in self.namespaces:
@@ -62,6 +64,18 @@ class CacheMetrics:
 
     def record_miss(self, namespace: str) -> None:
         self._ns(namespace).misses += 1
+
+    def record_observed_latency(self, namespace: str, ms: float) -> None:
+        if ms < 0:
+            return
+        self.latency_totals_ms[namespace] = self.latency_totals_ms.get(namespace, 0.0) + ms
+        self.latency_counts[namespace] = self.latency_counts.get(namespace, 0) + 1
+
+    def get_average_latency(self, namespace: str) -> float:
+        cnt = self.latency_counts.get(namespace, 0)
+        if cnt <= 0:
+            return 0.0
+        return self.latency_totals_ms.get(namespace, 0.0) / cnt
 
     @property
     def total_hits(self) -> int:
@@ -281,21 +295,43 @@ class CacheManager:
         with self._lock:
             self._metrics.time_saved_ms += max(0.0, ms)
 
-    def record_llm_saved(self, tokens: int = 0, latency_ms: float = 0.0) -> None:
+    def record_observed_latency(self, namespace: str, ms: float) -> None:
+        with self._lock:
+            self._metrics.record_observed_latency(namespace, ms)
+
+    def get_average_latency(self, namespace: str) -> float:
+        with self._lock:
+            return self._metrics.get_average_latency(namespace)
+
+    def snapshot_counters(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "hits": self._metrics.total_hits,
+                "misses": self._metrics.total_misses,
+            }
+
+    def record_llm_saved(self, tokens: int = 0, latency_ms: Optional[float] = None) -> None:
         with self._lock:
             self._metrics.llm_calls_avoided += 1
             self._metrics.tokens_saved += max(0, tokens)
-            self._metrics.time_saved_ms += max(0.0, latency_ms)
+            saved = latency_ms if latency_ms is not None else self._metrics.get_average_latency("llm_response")
+            self._metrics.time_saved_ms += max(0.0, saved)
 
-    def record_embedding_reused(self, count: int = 1, latency_ms: float = 0.0) -> None:
+    def record_embedding_reused(self, count: int = 1, latency_ms: Optional[float] = None) -> None:
         with self._lock:
             self._metrics.embeddings_reused += max(0, count)
-            self._metrics.time_saved_ms += max(0.0, latency_ms)
+            saved = (
+                latency_ms
+                if latency_ms is not None
+                else self._metrics.get_average_latency("embedding") * max(0, count)
+            )
+            self._metrics.time_saved_ms += max(0.0, saved)
 
-    def record_duplicate_job_avoided(self, count: int = 1, latency_ms: float = 0.0) -> None:
+    def record_duplicate_job_avoided(self, count: int = 1, latency_ms: Optional[float] = None) -> None:
         with self._lock:
             self._metrics.duplicate_jobs_avoided += max(0, count)
-            self._metrics.time_saved_ms += max(0.0, latency_ms)
+            saved = latency_ms if latency_ms is not None else self._metrics.get_average_latency("scraping")
+            self._metrics.time_saved_ms += max(0.0, saved)
 
     def get_stats(self) -> Dict[str, Any]:
         with self._lock:
